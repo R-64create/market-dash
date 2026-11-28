@@ -5,6 +5,7 @@
 - プットコールレシオ : CBOE（日次）
 60秒ごとに自動更新
 """
+import base64
 from datetime import datetime, timedelta, timezone
 from html import escape
 from zoneinfo import ZoneInfo
@@ -43,6 +44,21 @@ RATING_JA = {
 
 
 # ───────────────────────── データ取得 ─────────────────────────
+def prev_session_close(t, last: float) -> float:
+    """前の正規セッションの終値。
+    感謝祭などの短縮・休場日は出来高が極端に少ないので飛ばす（moomoo等の前日比に合わせる）"""
+    daily = t.history(period="1mo", interval="1d")
+    daily = daily.dropna(subset=["Close"])
+    if len(daily) < 2:
+        return last
+    past = daily.iloc[:-1]  # 最後の行は進行中（または直近）のセッション
+    vol = past["Volume"]
+    med = float(vol.median()) if len(vol) else 0.0
+    if med > 0:
+        past = past[vol >= med * 0.4]
+    return float(past["Close"].iloc[-1]) if len(past) else float(daily["Close"].iloc[-2])
+
+
 @st.cache_data(ttl=REFRESH_SEC, show_spinner=False)
 def fetch_quote(symbol: str) -> dict:
     t = yf.Ticker(symbol)
@@ -53,14 +69,7 @@ def fetch_quote(symbol: str) -> dict:
     last = float(closes.iloc[-1])
     ts = closes.index[-1].to_pydatetime()
 
-    prev = None
-    try:
-        prev = float(t.fast_info["previousClose"])
-    except Exception:
-        pass
-    if not prev:
-        daily = t.history(period="10d", interval="1d")["Close"].dropna()
-        prev = float(daily.iloc[-2]) if len(daily) >= 2 else last
+    prev = prev_session_close(t, last)
 
     spark = closes[closes.index >= closes.index[-1] - timedelta(hours=24)]
     return {
@@ -140,17 +149,20 @@ def safe(fn, *args):
 
 # ───────────────────────── 表示パーツ ─────────────────────────
 def sparkline(values: list[float], color: str, w: int = 160, h: int = 36) -> str:
+    """st.html は <svg> を取り除くため、SVGを画像(data URI)にして埋め込む"""
     if len(values) < 2:
         return ""
     lo, hi = min(values), max(values)
     rng = (hi - lo) or 1
     step = w / (len(values) - 1)
     pts = " ".join(f"{i*step:.1f},{h - (v - lo) / rng * (h - 4) - 2:.1f}" for i, v in enumerate(values))
-    return (
-        f'<svg class="spark" viewBox="0 0 {w} {h}" preserveAspectRatio="none">'
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" preserveAspectRatio="none">'
         f'<polyline points="{pts}" fill="none" stroke="{color}" stroke-width="1.6" '
         f'vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg>'
     )
+    b64 = base64.b64encode(svg.encode()).decode()
+    return f'<img class="spark" alt="" src="data:image/svg+xml;base64,{b64}">'
 
 
 def jst(ts: datetime) -> str:
@@ -168,7 +180,7 @@ def quote_card(name, sub, inverse, q, err) -> str:
     up = q["chg"] >= 0
     good = up != inverse  # VIXは上昇=警戒色
     cls = "up" if good else "down"
-    color = "var(--up)" if good else "var(--down)"
+    color = "#2fb36b" if good else "#e5484d"
     arrow = "▲" if up else "▼"
     return (
         f'<div class="card"><div class="name">{name}<span>{sub}</span></div>'
@@ -261,7 +273,7 @@ CSS = """
 :root{--up:#2fb36b;--down:#e5484d;--card:#161b26;--line:#262d3d;--muted:#8a93a6}
 .block-container{padding-top:1.2rem;padding-bottom:2rem;max-width:960px}
 .dash{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;min-width:0}
+.card{color:#eef1f6;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;min-width:0}
 .card.wide{grid-column:1/-1}
 .name{font-size:13px;color:#cfd5e1;font-weight:600;display:flex;justify-content:space-between;gap:6px}
 .name span{color:var(--muted);font-weight:400;font-size:11px;white-space:nowrap}
