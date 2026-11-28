@@ -46,10 +46,13 @@ SUNDAY_PAGES = [
     # ("サンデープラチナ", "URL"),
     # ("サンデー銅", "URL"),
 ]
-# サンデーの各チャートの切り抜き位置（ページ上端から何px下を見せるか）と高さ。
-# 「世界の株価」のページをPC幅(1000px)で読み込み、チャート部分だけ縮小して並べる
+# サンデーの切り抜き範囲（「世界の株価」のページを幅 SUNDAY_PAGE_WIDTH px で読み込んだときの位置）
+# 銘柄名〜価格〜チャート〜「高値・安値」の行までの四角を切り抜き、タイル幅に合わせて縮小する
+# ずれていたらこの4つの数字を調整する
+SUNDAY_PAGE_WIDTH = 720
+SUNDAY_CROP_LEFT = 0
 SUNDAY_CROP_TOP = 0
-SUNDAY_CROP_HEIGHT = 700
+SUNDAY_CROP_HEIGHT = 505
 
 
 RATING_JA = {
@@ -524,19 +527,20 @@ body{{margin:0;font-family:sans-serif;color:#eef1f6;background:transparent}}
 .t{{background:#161b26;border:1px solid #262d3d;border-radius:14px;padding:10px;min-width:0}}
 .h{{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:14px}}
 .h a{{color:#8ab4ff;font-size:12px;text-decoration:none}}
-.w{{position:relative;overflow:hidden;border-radius:8px;background:#fff}}
-.w iframe{{position:absolute;left:0;top:0;width:1000px;height:{SUNDAY_CROP_TOP + SUNDAY_CROP_HEIGHT}px;
+.w{{position:relative;overflow:hidden;border-radius:8px;background:#fff;pointer-events:auto}}
+.w iframe{{position:absolute;left:0;top:0;width:{SUNDAY_PAGE_WIDTH}px;height:{SUNDAY_CROP_TOP + SUNDAY_CROP_HEIGHT + 40}px;
   border:0;transform-origin:0 0}}
 </style>
 <div class="g">{tiles}</div>
 <script>
-const CROP_TOP={SUNDAY_CROP_TOP}, CROP_H={SUNDAY_CROP_HEIGHT};
+const CROP_TOP={SUNDAY_CROP_TOP}, CROP_H={SUNDAY_CROP_HEIGHT}, CROP_L={SUNDAY_CROP_LEFT};
+const VIEW_W={SUNDAY_PAGE_WIDTH} - CROP_L;
 function fit(){{
   document.querySelectorAll('.w').forEach(w=>{{
-    const k=w.clientWidth/1000;
+    const k=w.clientWidth/VIEW_W;
     w.style.height=(CROP_H*k)+'px';
     const f=w.querySelector('iframe');
-    f.style.transform='scale('+k+') translateY(-'+CROP_TOP+'px)';
+    f.style.transform='scale('+k+') translate(-'+CROP_L+'px,-'+CROP_TOP+'px)';
   }});
   const h=document.body.scrollHeight;
   window.parent.postMessage({{isStreamlitMessage:true,type:'streamlit:setFrameHeight',height:h}},'*');
@@ -550,4 +554,4 @@ fit();
 with tab_sun:
     st.caption("土日に取引されるIG証券のCFD（表示は「世界の株価」）。月曜の寄り付きの目安に")
     # スマホ（1列）でも全部入る高さ。中身に合わせて自動で縮む
-    components.html(sunday_grid_html(SUNDAY_PAGES), height=len(SUNDAY_PAGES) * 520, scrolling=True)
+    components.html(sunday_grid_html(SUNDAY_PAGES), height=len(SUNDAY_PAGES) * 400, scrolling=True)
