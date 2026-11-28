@@ -1,0 +1,325 @@
+"""
+マーケット一覧ダッシュボード
+- ナスダック100先物 / S&P500先物 / ダウ先物 / VIX : Yahoo Finance (yfinance)
+- Fear & Greed Index : CNN
+- プットコールレシオ : CBOE（日次）
+60秒ごとに自動更新
+"""
+from datetime import datetime, timedelta, timezone
+from html import escape
+from zoneinfo import ZoneInfo
+
+import requests
+import streamlit as st
+import yfinance as yf
+
+JST = ZoneInfo("Asia/Tokyo")
+NY = ZoneInfo("America/New_York")
+REFRESH_SEC = 60
+
+UA = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+    ),
+    "Accept": "application/json, text/plain, */*",
+}
+
+SYMBOLS = [
+    # (ティッカー, 表示名, 小見出し, VIXのように「上昇=警戒」か)
+    ("NQ=F", "ナスダック100先物", "E-mini NQ", False),
+    ("ES=F", "S&P500先物", "E-mini ES", False),
+    ("YM=F", "ダウ先物", "E-mini YM", False),
+    ("^VIX", "VIX指数", "恐怖指数", True),
+]
+
+RATING_JA = {
+    "extreme fear": "極度の恐怖",
+    "fear": "恐怖",
+    "neutral": "中立",
+    "greed": "強欲",
+    "extreme greed": "極度の強欲",
+}
+
+
+# ───────────────────────── データ取得 ─────────────────────────
+@st.cache_data(ttl=REFRESH_SEC, show_spinner=False)
+def fetch_quote(symbol: str) -> dict:
+    t = yf.Ticker(symbol)
+    hist = t.history(period="5d", interval="5m", prepost=True)
+    closes = hist["Close"].dropna()
+    if closes.empty:
+        raise ValueError("データなし")
+    last = float(closes.iloc[-1])
+    ts = closes.index[-1].to_pydatetime()
+
+    prev = None
+    try:
+        prev = float(t.fast_info["previousClose"])
+    except Exception:
+        pass
+    if not prev:
+        daily = t.history(period="10d", interval="1d")["Close"].dropna()
+        prev = float(daily.iloc[-2]) if len(daily) >= 2 else last
+
+    spark = closes[closes.index >= closes.index[-1] - timedelta(hours=24)]
+    return {
+        "last": last,
+        "prev": prev,
+        "chg": last - prev,
+        "pct": (last / prev - 1) * 100 if prev else 0.0,
+        "ts": ts,
+        "spark": [float(v) for v in spark.tolist()],
+    }
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def fetch_fear_greed() -> dict:
+    url = "https://production.dataviz.cnn.io/index/fearandgreed/graphdata/"
+    headers = {**UA, "Referer": "https://edition.cnn.com/", "Origin": "https://edition.cnn.com"}
+    r = requests.get(url, headers=headers, timeout=15)
+    r.raise_for_status()
+    j = r.json()
+    fg = j["fear_and_greed"]
+    hist = j.get("fear_and_greed_historical", {}).get("data", [])
+    return {
+        "score": float(fg["score"]),
+        "rating": fg.get("rating", ""),
+        "ts": datetime.fromisoformat(fg["timestamp"]),
+        "prev_close": fg.get("previous_close"),
+        "week": fg.get("previous_1_week"),
+        "month": fg.get("previous_1_month"),
+        "year": fg.get("previous_1_year"),
+        "spark": [float(p["y"]) for p in hist[-60:]],
+        "pc_rating": j.get("put_call_options", {}).get("rating", ""),
+    }
+
+
+def _cboe_day(day: str) -> dict | None:
+    url = f"https://cdn.cboe.com/data/us/options/market_statistics/daily/{day}_daily_options"
+    r = requests.get(url, headers=UA, timeout=15)
+    if r.status_code != 200:
+        return None
+    ratios = {x["name"]: float(x["value"]) for x in r.json().get("ratios", [])}
+    if "TOTAL PUT/CALL RATIO" not in ratios:
+        return None
+    return {
+        "date": day,
+        "total": ratios.get("TOTAL PUT/CALL RATIO"),
+        "equity": ratios.get("EQUITY PUT/CALL RATIO"),
+        "index": ratios.get("INDEX PUT/CALL RATIO"),
+    }
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def fetch_put_call() -> dict:
+    """直近2営業日分を探す（今日→過去へ、最大14日）"""
+    found = []
+    d = datetime.now(NY).date()
+    for _ in range(14):
+        if d.weekday() < 5:
+            res = _cboe_day(d.isoformat())
+            if res:
+                found.append(res)
+                if len(found) == 2:
+                    break
+        d -= timedelta(days=1)
+    if not found:
+        raise ValueError("CBOEのデータが見つかりません")
+    latest = found[0]
+    latest["prev"] = found[1] if len(found) > 1 else None
+    return latest
+
+
+def safe(fn, *args):
+    try:
+        return fn(*args), None
+    except Exception as e:  # noqa: BLE001
+        return None, f"{type(e).__name__}: {e}"
+
+
+# ───────────────────────── 表示パーツ ─────────────────────────
+def sparkline(values: list[float], color: str, w: int = 160, h: int = 36) -> str:
+    if len(values) < 2:
+        return ""
+    lo, hi = min(values), max(values)
+    rng = (hi - lo) or 1
+    step = w / (len(values) - 1)
+    pts = " ".join(f"{i*step:.1f},{h - (v - lo) / rng * (h - 4) - 2:.1f}" for i, v in enumerate(values))
+    return (
+        f'<svg class="spark" viewBox="0 0 {w} {h}" preserveAspectRatio="none">'
+        f'<polyline points="{pts}" fill="none" stroke="{color}" stroke-width="1.6" '
+        f'vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg>'
+    )
+
+
+def jst(ts: datetime) -> str:
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=timezone.utc)
+    return ts.astimezone(JST).strftime("%m/%d %H:%M")
+
+
+def quote_card(name, sub, inverse, q, err) -> str:
+    if q is None:
+        return (
+            f'<div class="card"><div class="name">{name}<span>{sub}</span></div>'
+            f'<div class="val muted">取得失敗</div><div class="foot">{escape(err or "")[:80]}</div></div>'
+        )
+    up = q["chg"] >= 0
+    good = up != inverse  # VIXは上昇=警戒色
+    cls = "up" if good else "down"
+    color = "var(--up)" if good else "var(--down)"
+    arrow = "▲" if up else "▼"
+    return (
+        f'<div class="card"><div class="name">{name}<span>{sub}</span></div>'
+        f'<div class="val">{q["last"]:,.2f}</div>'
+        f'<div class="chg {cls}">{arrow} {q["chg"]:+,.2f}（{q["pct"]:+.2f}%）</div>'
+        f'{sparkline(q["spark"], color)}'
+        f'<div class="foot">前日比・{jst(q["ts"])} 時点</div></div>'
+    )
+
+
+def fg_color(score: float) -> str:
+    if score < 25:
+        return "#e5484d"
+    if score < 45:
+        return "#f08c3a"
+    if score < 55:
+        return "#c9c9c9"
+    if score < 75:
+        return "#7cc96b"
+    return "#2fb36b"
+
+
+def fg_card(fg, err) -> str:
+    if fg is None:
+        return (
+            f'<div class="card wide"><div class="name">Fear &amp; Greed Index<span>CNN</span></div>'
+            f'<div class="val muted">取得失敗</div><div class="foot">{escape(err or "")[:80]}</div></div>'
+        )
+    s = fg["score"]
+    rating = RATING_JA.get(fg["rating"], fg["rating"])
+
+    def past(label, v):
+        if v is None:
+            return ""
+        v = float(v)
+        return (f'<div class="past"><span>{label}</span>'
+                f'<b style="color:{fg_color(v)}">{v:.0f}</b>'
+                f'<small>{escape(RATING_JA.get(_rate(v), ""))}</small></div>')
+
+    return (
+        f'<div class="card wide"><div class="name">Fear &amp; Greed Index<span>CNN</span></div>'
+        f'<div class="fgtop"><div class="val" style="color:{fg_color(s)}">{s:.0f}</div>'
+        f'<div class="rating" style="color:{fg_color(s)}">{escape(rating)}</div></div>'
+        f'<div class="gauge"><i style="left:{s:.1f}%"></i></div>'
+        f'<div class="ticks"><span>0</span><span>25</span><span>45</span><span>55</span><span>75</span><span>100</span></div>'
+        f'<div class="pasts">{past("前日", fg["prev_close"])}{past("1週間前", fg["week"])}'
+        f'{past("1ヶ月前", fg["month"])}{past("1年前", fg["year"])}</div>'
+        f'{sparkline(fg["spark"], fg_color(s), 320, 40)}'
+        f'<div class="foot">{jst(fg["ts"])} 時点・グラフは直近60営業日</div></div>'
+    )
+
+
+def _rate(v: float) -> str:
+    return ("extreme fear" if v < 25 else "fear" if v < 45 else
+            "neutral" if v < 55 else "greed" if v < 75 else "extreme greed")
+
+
+def pc_card(pc, err, fg) -> str:
+    if pc is None:
+        return (
+            f'<div class="card wide"><div class="name">プットコールレシオ<span>CBOE</span></div>'
+            f'<div class="val muted">取得失敗</div><div class="foot">{escape(err or "")[:80]}</div></div>'
+        )
+    prev = pc.get("prev") or {}
+
+    def row(label, key, hint):
+        v = pc.get(key)
+        if v is None:
+            return ""
+        p = prev.get(key)
+        diff = f'<small class="{"down" if v > p else "up"}">{v - p:+.2f}</small>' if p is not None else ""
+        return (f'<div class="pcrow"><div><b>{label}</b><small>{hint}</small></div>'
+                f'<div class="pcval">{v:.2f}{diff}</div></div>')
+
+    cnn = ""
+    if fg and fg.get("pc_rating"):
+        cnn = f'<div class="foot">CNNの判定（5日平均）：{escape(RATING_JA.get(fg["pc_rating"], fg["pc_rating"]))}</div>'
+    return (
+        f'<div class="card wide"><div class="name">プットコールレシオ<span>CBOE 日次</span></div>'
+        f'{row("トータル", "total", "全オプション")}'
+        f'{row("株式", "equity", "個別株のみ・センチメント向き")}'
+        f'{row("指数", "index", "SPXなど・ヘッジ需要")}'
+        f'<div class="foot">{pc["date"]}（米国時間）分・右の数字は前営業日比</div>{cnn}'
+        f'<div class="foot">高いほどプット（下落への備え）が多い＝弱気寄り</div></div>'
+    )
+
+
+CSS = """
+<style>
+:root{--up:#2fb36b;--down:#e5484d;--card:#161b26;--line:#262d3d;--muted:#8a93a6}
+.block-container{padding-top:1.2rem;padding-bottom:2rem;max-width:960px}
+.dash{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;min-width:0}
+.card.wide{grid-column:1/-1}
+.name{font-size:13px;color:#cfd5e1;font-weight:600;display:flex;justify-content:space-between;gap:6px}
+.name span{color:var(--muted);font-weight:400;font-size:11px;white-space:nowrap}
+.val{font-size:clamp(22px,6vw,30px);font-weight:700;line-height:1.15;margin-top:4px;font-variant-numeric:tabular-nums}
+.val.muted{color:var(--muted);font-size:18px}
+.chg{font-size:13px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.up{color:var(--up)}.down{color:var(--down)}
+.spark{width:100%;height:36px;display:block;margin-top:6px}
+.foot{font-size:11px;color:var(--muted);margin-top:4px}
+.fgtop{display:flex;align-items:baseline;gap:10px}
+.fgtop .val{font-size:44px}
+.rating{font-size:18px;font-weight:700}
+.gauge{position:relative;height:10px;border-radius:5px;margin:10px 0 2px;
+ background:linear-gradient(90deg,#e5484d 0 25%,#f08c3a 25% 45%,#9aa1ad 45% 55%,#7cc96b 55% 75%,#2fb36b 75%)}
+.gauge i{position:absolute;top:-4px;width:4px;height:18px;margin-left:-2px;background:#fff;border-radius:2px;box-shadow:0 0 0 2px #0e1117}
+.ticks{position:relative;height:14px;font-size:10px;color:var(--muted)}
+.ticks span{position:absolute;transform:translateX(-50%)}
+.ticks span:nth-child(1){left:0;transform:none}.ticks span:nth-child(2){left:25%}
+.ticks span:nth-child(3){left:45%}.ticks span:nth-child(4){left:55%}
+.ticks span:nth-child(5){left:75%}.ticks span:nth-child(6){right:0;transform:none}
+.pasts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-top:10px}
+.past{background:#0e1117;border-radius:10px;padding:6px 8px;text-align:center}
+.past span{display:block;font-size:11px;color:var(--muted)}
+.past b{font-size:18px}.past small{display:block;font-size:10px;color:var(--muted)}
+.pcrow{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+.pcrow b{font-size:15px}.pcrow small{display:block;font-size:11px;color:var(--muted)}
+.pcval{font-size:24px;font-weight:700;font-variant-numeric:tabular-nums;text-align:right}
+.pcval small{font-size:12px;font-weight:600}
+.pcval small.up{color:var(--up)}.pcval small.down{color:var(--down)}
+</style>
+"""
+
+
+# ───────────────────────── 画面 ─────────────────────────
+st.set_page_config(page_title="マーケット一覧", page_icon="📈", layout="centered")
+st.html(CSS)
+
+head_l, head_r = st.columns([3, 1], vertical_alignment="center")
+head_l.markdown("### マーケット一覧")
+if head_r.button("更新", use_container_width=True):
+    st.cache_data.clear()
+
+
+@st.fragment(run_every=REFRESH_SEC)
+def dashboard():
+    cards = []
+    for sym, name, sub, inverse in SYMBOLS:
+        q, err = safe(fetch_quote, sym)
+        cards.append(quote_card(name, sub, inverse, q, err))
+    fg, fg_err = safe(fetch_fear_greed)
+    pc, pc_err = safe(fetch_put_call)
+    cards.append(fg_card(fg, fg_err))
+    cards.append(pc_card(pc, pc_err, fg))
+    st.html(CSS + '<div class="dash">' + "".join(cards) + "</div>")
+    st.caption(
+        f"最終チェック {datetime.now(JST):%H:%M:%S}（{REFRESH_SEC}秒ごとに自動更新）・"
+        "先物とVIXはYahoo Finance経由のため10〜15分程度遅れることがあります"
+    )
+
+
+dashboard()
