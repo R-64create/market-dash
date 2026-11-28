@@ -583,6 +583,31 @@ function setup(){
   paint();
 }
 setup();
+
+// 画面中央下の「一番上に戻る」ボタン（少し下にスクロールすると現れる）
+function setupTop(){
+  if (doc.getElementById('to-top')) return;
+  const btn = doc.createElement('button');
+  btn.id = 'to-top';
+  btn.setAttribute('aria-label', '一番上に戻る');
+  btn.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" '
+    + 'stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 14l6-6 6 6"/></svg>';
+  doc.body.appendChild(btn);
+  // Streamlitはページ全体ではなく中の枠（stMain）がスクロールする
+  const scroller = () => doc.querySelector('[data-testid="stMain"]') || doc.scrollingElement;
+  btn.addEventListener('click', () => {
+    scroller().scrollTo({top: 0, behavior: 'smooth'});
+    window.parent.scrollTo({top: 0, behavior: 'smooth'});
+  });
+  const toggle = () => {
+    const y = Math.max(scroller().scrollTop || 0, window.parent.scrollY || 0);
+    btn.classList.toggle('show', y > 300);
+  };
+  scroller().addEventListener('scroll', toggle, {passive: true});
+  window.parent.addEventListener('scroll', toggle, {passive: true});
+  toggle();
+}
+setupTop();
 })();
 </script>
 """
@@ -604,9 +629,16 @@ SWIPE_CSS = """<style>
     padding:10px 16px;cursor:pointer;font-family:inherit}
   #swipe-nav button.on{color:#ff4b4b}
   #swipe-nav i{position:absolute;bottom:-1px;left:0;height:3px;background:#ff4b4b;border-radius:2px;transition:none}
+  #to-top{position:fixed;left:50%;bottom:calc(18px + env(safe-area-inset-bottom));z-index:999990;
+    width:48px;height:48px;margin-left:-24px;border-radius:50%;border:1px solid #2f3747;
+    background:rgba(22,27,38,.92);color:#eef1f6;display:flex;align-items:center;justify-content:center;
+    box-shadow:0 4px 14px rgba(0,0,0,.45);cursor:pointer;opacity:0;pointer-events:none;
+    transform:translateY(8px);transition:opacity .2s,transform .2s;-webkit-tap-highlight-color:transparent}
+  #to-top.show{opacity:1;pointer-events:auto;transform:none}
+  @media (prefers-reduced-motion: reduce){#to-top{transition:none}}
   </style>"""
 st.html(SWIPE_CSS)
-APP_VERSION = "v6 スワイプ"
+APP_VERSION = "v7"
 # 見出し（マーケット／サンデー）を作るJSは、ページの上のほうで読み込む
 components.html(SWIPE_JS, height=0)
 
