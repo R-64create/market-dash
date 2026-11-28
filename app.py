@@ -487,7 +487,6 @@ if head_r.button("更新", use_container_width=True):
     st.cache_data.clear()
 
 
-tab_main, tab_sun = st.tabs(["マーケット", "サンデー"])
 
 
 @st.fragment(run_every=REFRESH_SEC)
@@ -505,17 +504,15 @@ def dashboard():
     st.html(CSS + '<div class="dash">' + "".join(cards) + "</div>")
     st.caption(
         f"最終チェック {datetime.now(JST):%H:%M:%S}（{REFRESH_SEC}秒ごとに自動更新）・"
-        "先物・VIX・ビットコインはYahoo Finance経由のため10〜15分程度遅れることがあります"
+        "先物・VIX・ビットコインはYahoo Finance経由のため10〜15分程度遅れることがあります・"
+        f"{APP_VERSION}"
     )
 
-
-with tab_main:
-    dashboard()
 
 def sunday_grid_html(pages) -> str:
     tiles = "".join(
         f'<div class="t"><div class="h"><b>{escape(n)}</b>'
-        f'<a href="{escape(u)}" target="_blank" rel="noopener">別画面で開く ↗</a></div>'
+        f'</div>'
         f'<div class="w"><iframe src="{escape(u)}" loading="lazy" scrolling="no"></iframe></div></div>'
         for n, u in pages
     )
@@ -551,7 +548,78 @@ fit();
 """
 
 
-with tab_sun:
-    st.caption("土日に取引されるIG証券のCFD（表示は「世界の株価」）。月曜の寄り付きの目安に")
-    # スマホ（1列）でも全部入る高さ。中身に合わせて自動で縮む
-    components.html(sunday_grid_html(SUNDAY_PAGES), height=len(SUNDAY_PAGES) * 400, scrolling=True)
+# ───────────────────────── 左右スワイプ ─────────────────────────
+# Streamlitのタブ（マーケット／サンデー）を横に並べ、スワイプでつながって動くようにする。
+# 親ページ（Streamlit本体）に小さなCSSとJSを入れて、タブの中身を横スクロールに変えている。
+SWIPE_JS = """
+<script>
+(function(){
+const doc = window.parent.document;
+function setup(){
+  const wrap = doc.querySelector('.st-key-swipe');
+  if (!wrap) { setTimeout(setup, 300); return; }
+  if (wrap.dataset.swipeReady) return;
+  wrap.dataset.swipeReady = '1';
+  // 上の「マーケット／サンデー」の見出し（下線はスワイプに合わせて動く）
+  let nav = doc.getElementById('swipe-nav');
+  if (!nav) {
+    nav = doc.createElement('div');
+    nav.id = 'swipe-nav';
+    nav.innerHTML = '<button>マーケット</button><button>サンデー</button><i></i>';
+    wrap.parentElement.insertBefore(nav, wrap);
+  }
+  const btns = [...nav.querySelectorAll('button')], bar = nav.querySelector('i');
+  function paint(){
+    const w = wrap.clientWidth || 1, f = Math.min(1, Math.max(0, wrap.scrollLeft / w));
+    const a = btns[0], b = btns[1];
+    bar.style.left = (a.offsetLeft + (b.offsetLeft - a.offsetLeft) * f) + 'px';
+    bar.style.width = (a.offsetWidth + (b.offsetWidth - a.offsetWidth) * f) + 'px';
+    btns.forEach((x, i) => x.classList.toggle('on', Math.round(f) === i));
+  }
+  wrap.addEventListener('scroll', paint, {passive: true});
+  window.parent.addEventListener('resize', paint);
+  btns.forEach((x, i) => x.addEventListener('click',
+    () => wrap.scrollTo({left: i * wrap.clientWidth, behavior: 'smooth'})));
+  paint();
+}
+setup();
+})();
+</script>
+"""
+
+
+# 2つの画面を横に並べ、左右スワイプで切り替える（つながって動く）
+# 横スクロールのCSSはページ本体に直接入れる（JSが動かない環境でもスワイプはできる）
+SWIPE_CSS = """<style>
+  .st-key-swipe{flex-wrap:nowrap!important;gap:0!important;overflow-x:auto!important;overflow-y:hidden;
+    scroll-snap-type:x mandatory;scrollbar-width:none;overscroll-behavior-x:contain;
+    -webkit-overflow-scrolling:touch;align-items:flex-start!important}
+  .st-key-swipe::-webkit-scrollbar{display:none}
+  .st-key-swipe>*{flex:0 0 100%!important;width:100%!important;min-width:100%!important;max-width:100%!important;
+    scroll-snap-align:start;scroll-snap-stop:always;box-sizing:border-box}
+  /* サンデー側の埋め込みは指の操作を受け取らない（スワイプを邪魔しない・チャート固定） */
+  .st-key-pg_sunday iframe{pointer-events:none}
+  #swipe-nav{position:relative;display:flex;border-bottom:1px solid #2a3142;margin:4px 0 12px}
+  #swipe-nav button{flex:0 0 auto;background:none;border:0;color:#9aa3b5;font-size:16px;
+    padding:10px 16px;cursor:pointer;font-family:inherit}
+  #swipe-nav button.on{color:#ff4b4b}
+  #swipe-nav i{position:absolute;bottom:-1px;left:0;height:3px;background:#ff4b4b;border-radius:2px;transition:none}
+  </style>"""
+st.html(SWIPE_CSS)
+APP_VERSION = "v6 スワイプ"
+# 見出し（マーケット／サンデー）を作るJSは、ページの上のほうで読み込む
+components.html(SWIPE_JS, height=0)
+
+with st.container(horizontal=True, wrap=False, gap=None, key="swipe"):
+    with st.container(key="pg_market"):
+        dashboard()
+    with st.container(key="pg_sunday"):
+        st.caption("土日に取引されるIG証券のCFD（表示は「世界の株価」）。月曜の寄り付きの目安に")
+        # スマホ（1列）でも全部入る高さ。中身に合わせて自動で縮む
+        components.html(sunday_grid_html(SUNDAY_PAGES), height=len(SUNDAY_PAGES) * 400)
+        # タイルの中は触れない設定なので、別画面で開くボタンはここに並べる
+        cols = st.columns(2)
+        for i, (label, url) in enumerate(SUNDAY_PAGES):
+            cols[i % 2].link_button(f"{label} ↗", url, use_container_width=True)
+
+
