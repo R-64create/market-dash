@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 import streamlit as st
+import streamlit.components.v1 as components
 import yfinance as yf
 
 JST = ZoneInfo("Asia/Tokyo")
@@ -31,15 +32,19 @@ SYMBOLS = [
     ("NQ=F", "ナスダック100先物", "E-mini NQ", False),
     ("ES=F", "S&P500先物", "E-mini ES", False),
     ("YM=F", "ダウ先物", "E-mini YM", False),
-    ("^VIX", "VIX指数", "恐怖指数", True),
+    ("BTC-USD", "ビットコイン", "BTC/USD", False),
 ]
 
-# 週末（土日）のIG証券CFD。数字は取得できないので「世界の株価」のページへリンク
-WEEKEND_LINKS = [
+# 「サンデー」タブに並べる「世界の株価」のページ（土日に取引されるIG証券のCFD）
+# 追加したいときは ("表示名", "URL"), を1行足すだけ
+SUNDAY_PAGES = [
     ("サンデーナスダック", "https://nikkei225jp.com/_ssi/if/?c=737"),
     ("サンデーダウ", "https://nikkei225jp.com/_ssi/if/?c=731"),
     ("サンデーゴールド", "https://nikkei225jp.com/_ssi/if/?c=738"),
     ("サンデーオイル", "https://nikkei225jp.com/_ssi/if/?c=739"),
+    # ("サンデーシルバー", "URL"),
+    # ("サンデープラチナ", "URL"),
+    # ("サンデー銅", "URL"),
 ]
 
 RATING_JA = {
@@ -52,7 +57,7 @@ RATING_JA = {
 
 
 # ───────────────────────── データ取得 ─────────────────────────
-def prev_session_close(t, last: float) -> float:
+def prev_session_close(t, last: float, skip_thin_days: bool = True) -> float:
     """前の正規セッションの終値。
     感謝祭などの短縮・休場日は出来高が極端に少ないので飛ばす（moomoo等の前日比に合わせる）"""
     daily = t.history(period="1mo", interval="1d")
@@ -62,7 +67,7 @@ def prev_session_close(t, last: float) -> float:
     past = daily.iloc[:-1]  # 最後の行は進行中（または直近）のセッション
     vol = past["Volume"]
     med = float(vol.median()) if len(vol) else 0.0
-    if med > 0:
+    if skip_thin_days and med > 0:
         past = past[vol >= med * 0.4]
     return float(past["Close"].iloc[-1]) if len(past) else float(daily["Close"].iloc[-2])
 
@@ -77,7 +82,8 @@ def fetch_quote(symbol: str) -> dict:
     last = float(closes.iloc[-1])
     ts = closes.index[-1].to_pydatetime()
 
-    prev = prev_session_close(t, last)
+    # 暗号資産は土日も取引されるので、出来高で日を飛ばさない（前日比はUTC0時＝日本時間9時基準）
+    prev = prev_session_close(t, last, skip_thin_days=not symbol.endswith("-USD"))
 
     spark = closes[closes.index >= closes.index[-1] - timedelta(hours=24)]
     return {
@@ -88,6 +94,20 @@ def fetch_quote(symbol: str) -> dict:
         "ts": ts,
         "spark": [float(v) for v in spark.tolist()],
     }
+
+
+@st.cache_data(ttl=REFRESH_SEC, show_spinner=False)
+def fetch_vix() -> dict:
+    """VIXの日足（ローソク足用のOHLC）。最後の行が当日（取引中は途中経過）"""
+    daily = yf.Ticker("^VIX").history(period="6mo", interval="1d")
+    daily = daily.dropna(subset=["Open", "High", "Low", "Close"])
+    if len(daily) < 7:
+        raise ValueError("データ不足")
+    rows = [
+        (idx.date().isoformat(), float(r.Open), float(r.High), float(r.Low), float(r.Close))
+        for idx, r in daily.iterrows()
+    ]
+    return {"rows": rows, "ts": daily.index[-1].to_pydatetime()}
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -283,6 +303,84 @@ def fg_line(days: list[tuple[str, float]], n: int) -> str:
     return f'<img class="candle" alt="F&amp;G 推移" src="data:image/svg+xml;base64,{b64}">'
 
 
+def vix_color(v: float) -> str:
+    if v < 15:
+        return "#2fb36b"
+    if v < 20:
+        return "#7cc96b"
+    if v < 30:
+        return "#f08c3a"
+    return "#e5484d"
+
+
+VIX_LABEL = [(15, "安定"), (20, "平常"), (30, "警戒"), (999, "恐怖")]
+
+
+def vix_card(vx, err) -> str:
+    if vx is None:
+        return (
+            f'<div class="card wide"><div class="name">VIX指数<span>恐怖指数</span></div>'
+            f'<div class="val muted">取得失敗</div><div class="foot">{escape(err or "")[:80]}</div></div>'
+        )
+    rows = vx["rows"]
+    last, prev = rows[-1][4], rows[-2][4]
+    chg, pct = last - prev, (last / prev - 1) * 100
+    label = next(t for lim, t in VIX_LABEL if last < lim)
+    cls = "down" if chg >= 0 else "up"  # VIX上昇=警戒色
+    arrow = "▲" if chg >= 0 else "▼"
+    pos = min(last, 50) / 50 * 100
+
+    def past(k):
+        d, _, _, _, c = rows[-1 - k]
+        return (f'<div class="past"><span>{k}営業日前</span>'
+                f'<b style="color:{vix_color(c)}">{c:.2f}</b>'
+                f'<small>{d[5:].replace("-", "/")}</small></div>')
+
+    return (
+        f'<div class="card wide"><div class="name">VIX指数<span>恐怖指数</span></div>'
+        f'<div class="fgtop"><div class="val" style="color:{vix_color(last)}">{last:.2f}</div>'
+        f'<div class="rating" style="color:{vix_color(last)}">{label}</div>'
+        f'<div class="chg {cls}">{arrow} {chg:+.2f}（{pct:+.2f}%）</div></div>'
+        f'<div class="gauge vix"><i style="left:{pos:.1f}%"></i></div>'
+        f'<div class="ticks vix"><span>0</span><span>15</span><span>20</span><span>30</span><span>50+</span></div>'
+        f'<div class="pasts">{"".join(past(k) for k in range(1, 6))}</div>'
+        f'{ohlc_candles(rows, 60)}'
+        f'<div class="foot">日足・直近60営業日のローソク足・{rows[-1][0][5:].replace("-", "/")}（米国時間）分</div></div>'
+    )
+
+
+def ohlc_candles(rows: list, n: int) -> str:
+    """日足OHLCのローソク足（SVG画像）。上昇=緑・下落=赤"""
+    bars = rows[-n:]
+    lo = min(r[3] for r in bars)
+    hi = max(r[2] for r in bars)
+    pad = (hi - lo) * 0.05 or 1
+    lo, hi = lo - pad, hi + pad
+    W, H, R = 600, 190, 30
+    pw = (W - R) / len(bars)
+    y = lambda v: 6 + (hi - v) / (hi - lo) * (H - 22)
+    out = []
+    for g in (15, 20, 30, 40):
+        if lo < g < hi:
+            out.append(f'<line x1="0" x2="{W-R}" y1="{y(g):.1f}" y2="{y(g):.1f}" stroke="#3a4254" stroke-dasharray="3 4"/>')
+            out.append(f'<text x="{W-R+4}" y="{y(g)+4:.1f}" font-size="12" fill="#8a93a6" font-family="sans-serif">{g}</text>')
+    for i, (d, o, h, l, c) in enumerate(bars):
+        cx = i * pw + pw / 2
+        col = "#2fb36b" if c >= o else "#e5484d"
+        top, bot = y(max(o, c)), y(min(o, c))
+        out.append(f'<line x1="{cx:.1f}" x2="{cx:.1f}" y1="{y(h):.1f}" y2="{y(l):.1f}" stroke="{col}" stroke-width="1"/>')
+        out.append(f'<rect x="{cx - pw*0.35:.1f}" y="{top:.1f}" width="{pw*0.7:.1f}" '
+                   f'height="{max(bot - top, 1.2):.1f}" fill="{col}"/>')
+    for i in (0, len(bars) // 2, len(bars) - 1):
+        d = bars[i][0][5:].replace("-", "/")
+        anchor = "start" if i == 0 else "end" if i == len(bars) - 1 else "middle"
+        out.append(f'<text x="{i*pw + pw/2:.1f}" y="{H-3}" font-size="12" fill="#8a93a6" '
+                   f'text-anchor="{anchor}" font-family="sans-serif">{d}</text>')
+    svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}">' + "".join(out) + "</svg>"
+    b64 = base64.b64encode(svg.encode()).decode()
+    return f'<img class="candle" alt="VIX ローソク足" src="data:image/svg+xml;base64,{b64}">'
+
+
 def _rate(v: float) -> str:
     return ("extreme fear" if v < 25 else "fear" if v < 45 else
             "neutral" if v < 55 else "greed" if v < 75 else "extreme greed")
@@ -344,6 +442,11 @@ CSS = """
 .ticks span:nth-child(1){left:0;transform:none}.ticks span:nth-child(2){left:25%}
 .ticks span:nth-child(3){left:45%}.ticks span:nth-child(4){left:55%}
 .ticks span:nth-child(5){left:75%}.ticks span:nth-child(6){right:0;transform:none}
+ .gauge.vix{background:linear-gradient(90deg,#2fb36b 0 30%,#7cc96b 30% 40%,#f08c3a 40% 60%,#e5484d 60%)}
+.ticks.vix span:nth-child(1){left:0;transform:none}.ticks.vix span:nth-child(2){left:30%}
+.ticks.vix span:nth-child(3){left:40%}.ticks.vix span:nth-child(4){left:60%}
+.ticks.vix span:nth-child(5){right:0;left:auto;transform:none}
+.fgtop .chg{margin-left:auto}
 .pasts{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px;margin-top:10px}
 .candle{width:100%;height:auto;display:block;margin-top:10px}
 .past{background:#0e1117;border-radius:10px;padding:6px 2px;text-align:center}
@@ -368,28 +471,34 @@ if head_r.button("更新", use_container_width=True):
     st.cache_data.clear()
 
 
+tab_main, tab_sun = st.tabs(["マーケット", "サンデー"])
+
+
 @st.fragment(run_every=REFRESH_SEC)
 def dashboard():
     cards = []
     for sym, name, sub, inverse in SYMBOLS:
         q, err = safe(fetch_quote, sym)
         cards.append(quote_card(name, sub, inverse, q, err))
+    vx, vx_err = safe(fetch_vix)
     fg, fg_err = safe(fetch_fear_greed)
     pc, pc_err = safe(fetch_put_call)
+    cards.append(vix_card(vx, vx_err))
     cards.append(fg_card(fg, fg_err))
     cards.append(pc_card(pc, pc_err, fg))
     st.html(CSS + '<div class="dash">' + "".join(cards) + "</div>")
     st.caption(
         f"最終チェック {datetime.now(JST):%H:%M:%S}（{REFRESH_SEC}秒ごとに自動更新）・"
-        "先物とVIXはYahoo Finance経由のため10〜15分程度遅れることがあります"
+        "先物・VIX・ビットコインはYahoo Finance経由のため10〜15分程度遅れることがあります"
     )
 
 
-dashboard()
+with tab_main:
+    dashboard()
 
-
-st.markdown("##### 週末マーケット（世界の株価で開く）")
-cols = st.columns(2)
-for i, (label, url) in enumerate(WEEKEND_LINKS):
-    cols[i % 2].link_button(label, url, use_container_width=True)
-st.caption("土日に取引されるIG証券のCFD。月曜の寄り付きの目安に")
+with tab_sun:
+    st.caption("土日に取引されるIG証券のCFD（表示は「世界の株価」）。月曜の寄り付きの目安に")
+    for label, url in SUNDAY_PAGES:
+        st.markdown(f"##### {label}")
+        components.iframe(url, height=560, scrolling=True)
+        st.link_button(f"{label} を別画面で開く", url, use_container_width=True)
