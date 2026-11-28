@@ -34,6 +34,14 @@ SYMBOLS = [
     ("^VIX", "VIX指数", "恐怖指数", True),
 ]
 
+# 週末（土日）のIG証券CFD。数字は取得できないので「世界の株価」のページへリンク
+WEEKEND_LINKS = [
+    ("サンデーナスダック", "https://nikkei225jp.com/_ssi/if/?c=737"),
+    ("サンデーダウ", "https://nikkei225jp.com/_ssi/if/?c=731"),
+    ("サンデーゴールド", "https://nikkei225jp.com/_ssi/if/?c=738"),
+    ("サンデーオイル", "https://nikkei225jp.com/_ssi/if/?c=739"),
+]
+
 RATING_JA = {
     "extreme fear": "極度の恐怖",
     "fear": "恐怖",
@@ -335,3 +343,10 @@ def dashboard():
 
 
 dashboard()
+
+
+st.markdown("##### 週末マーケット（世界の株価で開く）")
+cols = st.columns(2)
+for i, (label, url) in enumerate(WEEKEND_LINKS):
+    cols[i % 2].link_button(label, url, use_container_width=True)
+st.caption("土日に取引されるIG証券のCFD。月曜の寄り付きの目安に")
