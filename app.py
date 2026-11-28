@@ -51,8 +51,8 @@ SUNDAY_PAGES = [
 # ずれていたらこの4つの数字を調整する
 SUNDAY_PAGE_WIDTH = 720
 SUNDAY_CROP_LEFT = 0
-SUNDAY_CROP_TOP = 0
-SUNDAY_CROP_HEIGHT = 505
+SUNDAY_CROP_TOP = 360   # ページ上部のメニュー・広告の高さぶん下げる
+SUNDAY_CROP_HEIGHT = 500
 
 
 RATING_JA = {
@@ -516,7 +516,7 @@ def sunday_grid_html(pages) -> str:
     tiles = "".join(
         f'<div class="t"><div class="h"><b>{escape(n)}</b>'
         f'<a href="{escape(u)}" target="_blank" rel="noopener">別画面で開く ↗</a></div>'
-        f'<div class="w"><iframe src="{escape(u)}" loading="lazy"></iframe></div></div>'
+        f'<div class="w"><iframe src="{escape(u)}" loading="lazy" scrolling="no"></iframe></div></div>'
         for n, u in pages
     )
     return f"""
@@ -528,7 +528,7 @@ body{{margin:0;font-family:sans-serif;color:#eef1f6;background:transparent}}
 .h{{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:14px}}
 .h a{{color:#8ab4ff;font-size:12px;text-decoration:none}}
 .w{{position:relative;overflow:hidden;border-radius:8px;background:#fff;pointer-events:auto}}
-.w iframe{{position:absolute;left:0;top:0;width:{SUNDAY_PAGE_WIDTH}px;height:{SUNDAY_CROP_TOP + SUNDAY_CROP_HEIGHT + 40}px;
+.w iframe{{position:absolute;left:0;top:0;width:{SUNDAY_PAGE_WIDTH}px;height:{SUNDAY_CROP_TOP + SUNDAY_CROP_HEIGHT + 300}px;
   border:0;transform-origin:0 0}}
 </style>
 <div class="g">{tiles}</div>
