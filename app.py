@@ -355,7 +355,7 @@ def vix_card(vx, err) -> str:
 
 
 def ohlc_candles(rows: list, n: int) -> str:
-    """日足OHLCのローソク足（SVG画像）。上昇=緑・下落=赤"""
+    """日足OHLCのローソク足（SVG画像）。陽線=赤の中空・陰線=緑の塗りつぶし"""
     bars = rows[-n:]
     lo = min(r[3] for r in bars)
     hi = max(r[2] for r in bars)
@@ -371,11 +371,19 @@ def ohlc_candles(rows: list, n: int) -> str:
             out.append(f'<text x="{W-R+4}" y="{y(g)+4:.1f}" font-size="12" fill="#8a93a6" font-family="sans-serif">{g}</text>')
     for i, (d, o, h, l, c) in enumerate(bars):
         cx = i * pw + pw / 2
-        col = "#2fb36b" if c >= o else "#e5484d"
+        up = c >= o
+        col = "#e5484d" if up else "#2fb36b"  # 陽線=赤の中空 / 陰線=緑の塗りつぶし
         top, bot = y(max(o, c)), y(min(o, c))
-        out.append(f'<line x1="{cx:.1f}" x2="{cx:.1f}" y1="{y(h):.1f}" y2="{y(l):.1f}" stroke="{col}" stroke-width="1"/>')
-        out.append(f'<rect x="{cx - pw*0.35:.1f}" y="{top:.1f}" width="{pw*0.7:.1f}" '
-                   f'height="{max(bot - top, 1.2):.1f}" fill="{col}"/>')
+        bh = max(bot - top, 1.2)
+        # ヒゲは実体の上下だけ描く（中空の実体の中を通らないように）
+        out.append(f'<line x1="{cx:.1f}" x2="{cx:.1f}" y1="{y(h):.1f}" y2="{top:.1f}" stroke="{col}" stroke-width="1"/>')
+        out.append(f'<line x1="{cx:.1f}" x2="{cx:.1f}" y1="{top + bh:.1f}" y2="{y(l):.1f}" stroke="{col}" stroke-width="1"/>')
+        if up:
+            out.append(f'<rect x="{cx - pw*0.35 + 0.5:.1f}" y="{top:.1f}" width="{pw*0.7 - 1:.1f}" '
+                       f'height="{bh:.1f}" fill="none" stroke="{col}" stroke-width="1"/>')
+        else:
+            out.append(f'<rect x="{cx - pw*0.35:.1f}" y="{top:.1f}" width="{pw*0.7:.1f}" '
+                       f'height="{bh:.1f}" fill="{col}"/>')
     for i in (0, len(bars) // 2, len(bars) - 1):
         d = bars[i][0][5:].replace("-", "/")
         anchor = "start" if i == 0 else "end" if i == len(bars) - 1 else "middle"
