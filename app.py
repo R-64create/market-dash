@@ -107,9 +107,18 @@ def fetch_fear_greed() -> dict:
         "week": fg.get("previous_1_week"),
         "month": fg.get("previous_1_month"),
         "year": fg.get("previous_1_year"),
-        "spark": [float(p["y"]) for p in hist[-60:]],
+        "days": daily_values(hist),
         "pc_rating": j.get("put_call_options", {}).get("rating", ""),
     }
+
+
+def daily_values(hist: list) -> list[tuple[str, float]]:
+    """CNNの履歴を「1日1つ（その日の最後の値）」にまとめる。最後の要素が今日（最新）"""
+    by_day: dict[str, float] = {}
+    for p in sorted(hist, key=lambda p: p["x"]):
+        d = datetime.fromtimestamp(p["x"] / 1000, tz=timezone.utc).date().isoformat()
+        by_day[d] = float(p["y"])
+    return list(by_day.items())
 
 
 def _cboe_day(day: str) -> dict | None:
@@ -220,13 +229,15 @@ def fg_card(fg, err) -> str:
     s = fg["score"]
     rating = RATING_JA.get(fg["rating"], fg["rating"])
 
-    def past(label, v):
-        if v is None:
+    days = fg.get("days") or []
+
+    def past(k):
+        if len(days) <= k:
             return ""
-        v = float(v)
-        return (f'<div class="past"><span>{label}</span>'
+        d, v = days[-1 - k]
+        return (f'<div class="past"><span>{k}営業日前</span>'
                 f'<b style="color:{fg_color(v)}">{v:.0f}</b>'
-                f'<small>{escape(RATING_JA.get(_rate(v), ""))}</small></div>')
+                f'<small>{d[5:].replace("-", "/")}</small></div>')
 
     return (
         f'<div class="card wide"><div class="name">Fear &amp; Greed Index<span>CNN</span></div>'
@@ -234,11 +245,42 @@ def fg_card(fg, err) -> str:
         f'<div class="rating" style="color:{fg_color(s)}">{escape(rating)}</div></div>'
         f'<div class="gauge"><i style="left:{s:.1f}%"></i></div>'
         f'<div class="ticks"><span>0</span><span>25</span><span>45</span><span>55</span><span>75</span><span>100</span></div>'
-        f'<div class="pasts">{past("前日", fg["prev_close"])}{past("1週間前", fg["week"])}'
-        f'{past("1ヶ月前", fg["month"])}{past("1年前", fg["year"])}</div>'
-        f'{sparkline(fg["spark"], fg_color(s), 320, 40)}'
+        f'<div class="pasts">{"".join(past(k) for k in range(1, 6))}</div>'
+        f'{fg_line(days, 60)}'
         f'<div class="foot">{jst(fg["ts"])} 時点・グラフは直近60営業日</div></div>'
     )
+
+
+def fg_line(days: list[tuple[str, float]], n: int) -> str:
+    """F&Gの直近n営業日の折れ線グラフ（SVG画像）"""
+    if len(days) < 2:
+        return ""
+    seq = days[-n:]
+    vals = [v for _, v in seq]
+    lo = max(0.0, min(vals) - 5)
+    hi = min(100.0, max(vals) + 5)
+    if hi - lo < 10:
+        hi, lo = min(100.0, hi + 5), max(0.0, lo - 5)
+    W, H, R = 600, 170, 26  # 右側R pxは目盛り
+    step = (W - R) / (len(seq) - 1)
+    y = lambda v: 6 + (hi - v) / (hi - lo) * (H - 22)
+    out = []
+    for g in (25, 45, 55, 75):
+        if lo < g < hi:
+            out.append(f'<line x1="0" x2="{W-R}" y1="{y(g):.1f}" y2="{y(g):.1f}" stroke="#3a4254" stroke-dasharray="3 4"/>')
+            out.append(f'<text x="{W-R+4}" y="{y(g)+4:.1f}" font-size="12" fill="#8a93a6" font-family="sans-serif">{g}</text>')
+    pts = " ".join(f"{i*step:.1f},{y(v):.1f}" for i, v in enumerate(vals))
+    col = fg_color(vals[-1])
+    out.append(f'<polyline points="{pts}" fill="none" stroke="{col}" stroke-width="2.2" stroke-linejoin="round"/>')
+    out.append(f'<circle cx="{(len(vals)-1)*step:.1f}" cy="{y(vals[-1]):.1f}" r="4" fill="{col}"/>')
+    for i in (0, len(seq) // 2, len(seq) - 1):
+        d = seq[i][0][5:].replace("-", "/")
+        anchor = "start" if i == 0 else "end" if i == len(seq) - 1 else "middle"
+        out.append(f'<text x="{i*step:.1f}" y="{H-3}" font-size="12" fill="#8a93a6" '
+                   f'text-anchor="{anchor}" font-family="sans-serif">{d}</text>')
+    svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}">' + "".join(out) + "</svg>"
+    b64 = base64.b64encode(svg.encode()).decode()
+    return f'<img class="candle" alt="F&amp;G 推移" src="data:image/svg+xml;base64,{b64}">'
 
 
 def _rate(v: float) -> str:
@@ -302,9 +344,10 @@ CSS = """
 .ticks span:nth-child(1){left:0;transform:none}.ticks span:nth-child(2){left:25%}
 .ticks span:nth-child(3){left:45%}.ticks span:nth-child(4){left:55%}
 .ticks span:nth-child(5){left:75%}.ticks span:nth-child(6){right:0;transform:none}
-.pasts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-top:10px}
-.past{background:#0e1117;border-radius:10px;padding:6px 8px;text-align:center}
-.past span{display:block;font-size:11px;color:var(--muted)}
+.pasts{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px;margin-top:10px}
+.candle{width:100%;height:auto;display:block;margin-top:10px}
+.past{background:#0e1117;border-radius:10px;padding:6px 2px;text-align:center}
+.past span{display:block;font-size:10px;color:var(--muted);white-space:nowrap}
 .past b{font-size:18px}.past small{display:block;font-size:10px;color:var(--muted)}
 .pcrow{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
 .pcrow b{font-size:15px}.pcrow small{display:block;font-size:11px;color:var(--muted)}
