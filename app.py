@@ -527,9 +527,9 @@ body{{margin:0;font-family:sans-serif;color:#eef1f6;background:transparent}}
 .t{{background:#161b26;border:1px solid #262d3d;border-radius:14px;padding:10px;min-width:0}}
 .h{{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:14px}}
 .h a{{color:#8ab4ff;font-size:12px;text-decoration:none}}
-.w{{position:relative;overflow:hidden;border-radius:8px;background:#fff;pointer-events:auto}}
+.w{{position:relative;overflow:hidden;border-radius:8px;background:#fff}}
 .w iframe{{position:absolute;left:0;top:0;width:{SUNDAY_PAGE_WIDTH}px;height:{SUNDAY_CROP_TOP + SUNDAY_CROP_HEIGHT + 300}px;
-  border:0;transform-origin:0 0}}
+  border:0;transform-origin:0 0;pointer-events:none}}  /* 触ってもチャートが動かないように */
 </style>
 <div class="g">{tiles}</div>
 <script>
