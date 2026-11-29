@@ -148,7 +148,9 @@ function tile(parent, name, q, opts = {}) {
   const v = s.addText(opts.valueText || fmt(q.last, opts.digits ?? 2));
   v.font = Font.boldRoundedSystemFont(opts.big ? 18 : opts.small ? 13 : 15);
   v.textColor = opts.valueColor || C.ink; v.minimumScaleFactor = 0.6; v.lineLimit = 1;
-  if (opts.sub) {
+  if (opts.noChg) {
+    // 前日比は出さない（サンデーは基準が「世界の株価」と合わないため、価格だけ）
+  } else if (opts.sub) {
     const x = s.addText(opts.sub); x.font = Font.mediumSystemFont(10); x.textColor = opts.subColor || C.muted; x.lineLimit = 1;
   } else {
     const up = q.chg >= 0, good = opts.inverse ? !up : up;
@@ -278,7 +280,7 @@ async function build() {
     sub: RATING_JA[fg.rating] || fg.rating, subColor: fgColor(fg.score), big } : { big };
   const vixOpts = vix ? { inverse: true, valueColor: vixColor(vix.last), big } : { big };
   // 平日はサンデーが止まっているので、前の週末の値をグレーで表示
-  const sunOpts = (i) => ({ digits: SUNDAY[i].digits, big, valueColor: weekend ? C.ink : C.muted });
+  const sunOpts = (i) => ({ digits: 2, big: true, noChg: true, valueColor: weekend ? C.ink : C.muted });
 
   // ウィジェットの幅（iPhone 13 mini：小155・中/大329pt）から、タイル1枚の幅を決める
   const W = fam === "small" ? 155 : 329, inner = W - 20;
