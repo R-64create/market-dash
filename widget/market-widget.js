@@ -280,7 +280,8 @@ async function build() {
     sub: RATING_JA[fg.rating] || fg.rating, subColor: fgColor(fg.score), big } : { big };
   const vixOpts = vix ? { inverse: true, valueColor: vixColor(vix.last), big } : { big };
   // 平日はサンデーが止まっているので、前の週末の値をグレーで表示
-  const sunOpts = (i) => ({ digits: 2, big: true, noChg: true, valueColor: weekend ? C.ink : C.muted });
+  // ナスダックは基準（ナスダック100指数の終値）が「世界の株価」と一致するので変動率も出す。金・オイルは価格だけ
+  const sunOpts = (i) => ({ digits: 2, big: true, noChg: i !== 0, valueColor: weekend ? C.ink : C.muted });
 
   // ウィジェットの幅（iPhone 13 mini：小155・中/大329pt）から、タイル1枚の幅を決める
   const W = fam === "small" ? 155 : 329, inner = W - 20;
