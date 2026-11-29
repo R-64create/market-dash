@@ -386,9 +386,10 @@ function render(D){
   const t=new Date(D.at);
   document.getElementById("st").textContent=t.getHours()+":"+String(t.getMinutes()).padStart(2,"0")+":"+String(t.getSeconds()).padStart(2,"0")+" 更新・${LIVE_SEC}秒ごと";
 }
-// サンデーの切り抜き：ページ上端から360px下、高さ500pxの部分をタイル幅に合わせて縮小
-const CROP_TOP=360, CROP_H=500, PAGE_W=720;
-function fit(){document.querySelectorAll('#sun .w').forEach(w=>{const k=w.clientWidth/PAGE_W;
+// サンデーの切り抜き：ページ上端から360px下の、幅556px×高さ382pxの部分（価格〜チャート〜高値安値）を
+// タイル幅に合わせて拡大縮小する（Scriptableの中ではページが幅556pxで描かれるため）
+const CROP_TOP=360, CROP_H=382, VIEW_W=556;
+function fit(){document.querySelectorAll('#sun .w').forEach(w=>{const k=w.clientWidth/VIEW_W;
   w.style.height=(CROP_H*k)+'px';w.querySelector('iframe').style.transform='scale('+k+') translateY(-'+CROP_TOP+'px)';});}
 window.addEventListener('resize',fit);fit();
 </script></body></html>`;
