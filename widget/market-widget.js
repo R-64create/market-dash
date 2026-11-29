@@ -386,12 +386,14 @@ function render(D){
   const t=new Date(D.at);
   document.getElementById("st").textContent=t.getHours()+":"+String(t.getMinutes()).padStart(2,"0")+":"+String(t.getSeconds()).padStart(2,"0")+" 更新・${LIVE_SEC}秒ごと";
 }
-// サンデーの切り抜き：ページ上端から360px下の、幅556px×高さ382pxの部分（価格〜チャート〜高値安値）を
-// タイル幅に合わせて拡大縮小する（Scriptableの中ではページが幅556pxで描かれるため）
-const CROP_TOP=360, CROP_H=382, VIEW_W=556;
-function fit(){document.querySelectorAll('#sun .w').forEach(w=>{const k=w.clientWidth/VIEW_W;
-  w.style.height=(CROP_H*k)+'px';w.querySelector('iframe').style.transform='scale('+k+') translateY(-'+CROP_TOP+'px)';});}
-window.addEventListener('resize',fit);fit();
+// サンデーの切り抜き：「世界の株価」のページ（幅720px）のうち、左から6px・上から360pxの位置から
+// 幅710px×高さ382pxの部分（左右の余白を除いた、見出し〜チャート）をタイル幅いっぱいに拡大縮小する
+const CROP_LEFT=6, CROP_TOP=360, CROP_H=382, VIEW_W=710;
+function fit(){document.querySelectorAll('#sun .w').forEach(w=>{const k=w.clientWidth/VIEW_W; if(!k) return;
+  w.style.height=(CROP_H*k)+'px';
+  w.querySelector('iframe').style.transform='scale('+k+') translate(-'+CROP_LEFT+'px,-'+CROP_TOP+'px)';});}
+new ResizeObserver(fit).observe(document.body);
+window.addEventListener('resize',fit);window.addEventListener('load',fit);[200,800,2000].forEach(t=>setTimeout(fit,t));fit();
 </script></body></html>`;
 
 async function live() {
