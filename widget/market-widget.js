@@ -52,9 +52,30 @@ async function fearGreed() {
 // ref：前日比の基準（「世界の株価」の「現物終値比」と同じく、金曜の現物の終値と比べる）
 const SUNDAY = [
   { name: "サンデーナスダック", url: "https://www.ig.com/en/indices/markets-indices/weekend-us-tech-100-e1", digits: 1, ref: "^NDX" },
-  { name: "サンデー金", url: "https://www.ig.com/en/indices/markets-indices/weekend-gold", digits: 1, ref: "GC=F" },
-  { name: "サンデーオイル", url: "https://www.ig.com/en/indices/markets-indices/weekend-oil---us-crude", digits: 2, scale: 0.01, ref: "CL=F" }, // IGはセント表示→ドルに
+  { name: "サンデー金", url: "https://www.ig.com/en/indices/markets-indices/weekend-gold", digits: 1, ref: "GOLD" },
+  { name: "サンデーオイル", url: "https://www.ig.com/en/indices/markets-indices/weekend-oil---us-crude", digits: 2, scale: 0.01, ref: "OIL" }, // IGはセント表示→ドルに
 ];
+
+// 「世界の株価」は先物の「期近（一番近い限月）」を基準にしている。
+// YahooのGC=F・CL=Fは早めに次の限月へ切り替わって値がずれるので、期近の限月を自分で決めて取る。
+const MCODE = "FGHJKMNQUVXZ";
+function frontContract(kind) {
+  const now = new Date(Date.now() - 5 * 3600000); // ニューヨーク時間
+  let y = now.getUTCFullYear(), mo = now.getUTCMonth() + 1, d = now.getUTCDate();
+  if (kind === "GOLD") {
+    // 金の主要限月（2・4・6・8・10・12月）。限月の月の下旬（26日ごろ）に最終取引
+    for (let i = 0; i < 14; i++) {
+      const m = ((mo - 1 + i) % 12) + 1, yy = y + Math.floor((mo - 1 + i) / 12);
+      if (m % 2 !== 0) continue;
+      if (i === 0 && d >= 26) continue;
+      return `GC${MCODE[m - 1]}${String(yy).slice(2)}.CMX`;
+    }
+  }
+  // WTI原油：限月の前の月の19日ごろに最終取引 → 19日より前なら翌月限、以降は翌々月限
+  const add = d < 19 ? 1 : 2;
+  const m = ((mo - 1 + add) % 12) + 1, yy = y + Math.floor((mo - 1 + add) / 12);
+  return `CL${MCODE[m - 1]}${String(yy).slice(2)}.NYM`;
+}
 
 // 基準になる「金曜の終値」（ナスダック100指数・NY金先物・WTI原油先物）をYahooから取る
 async function fridayClose(sym) {
@@ -83,7 +104,13 @@ async function sunday(m) {
   const k = m.scale || 1;
   const last = (num(mt[1]) + num(mt[2])) / 2 * k;
   // 前日比は金曜の現物終値と比べる（取れないときはIGの表示する変化をそのまま使う）
-  const ref = m.ref ? await safe(fridayClose(m.ref)) : null;
+  let ref = null;
+  if (m.ref === "GOLD" || m.ref === "OIL") {
+    ref = await safe(fridayClose(frontContract(m.ref)));
+    if (!ref) ref = await safe(fridayClose(m.ref === "GOLD" ? "GC=F" : "CL=F")); // 取れないときの予備
+  } else if (m.ref) {
+    ref = await safe(fridayClose(m.ref));
+  }
   if (ref) return { last, chg: last - ref, pct: (last / ref - 1) * 100, ref };
   return { last, chg: num(mt[3]) * k, pct: num(mt[4]) };
 }
