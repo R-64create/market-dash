@@ -111,6 +111,50 @@ function tile(parent, name, q, opts = {}) {
   return s;
 }
 
+// Fear & Greed の半円メーター（0〜100を5色に塗り分け、針で現在値を指す）
+const FG_SEGS = [[0, 25, "#e5484d"], [25, 45, "#f08c3a"], [45, 55, "#9aa1ad"], [55, 75, "#7cc96b"], [75, 100, "#2fb36b"]];
+function gaugeImage(score, W = 120, H = 66) {
+  const ctx = new DrawContext();
+  ctx.size = new Size(W, H); ctx.opaque = false; ctx.respectScreenScale = true;
+  const cx = W / 2, cy = H - 5, R = W / 2 - 3, r = R * 0.6;
+  const pt = (v, rad) => { const a = Math.PI * (1 - v / 100); return new Point(cx + rad * Math.cos(a), cy - rad * Math.sin(a)); };
+  for (const [a, b, c] of FG_SEGS) {
+    const g = 0.9, n = 14, pts = [];
+    for (let i = 0; i <= n; i++) pts.push(pt(a + g + (b - a - 2 * g) * i / n, R));
+    for (let i = n; i >= 0; i--) pts.push(pt(a + g + (b - a - 2 * g) * i / n, r));
+    const p = new Path(); p.addLines(pts); p.closeSubpath();
+    ctx.addPath(p); ctx.setFillColor(new Color(c)); ctx.fillPath();
+  }
+  const v = Math.max(0, Math.min(100, score));
+  const nd = new Path(); nd.move(new Point(cx, cy)); nd.addLine(pt(v, R * 0.92));
+  ctx.addPath(nd); ctx.setStrokeColor(Color.white()); ctx.setLineWidth(W / 40); ctx.strokePath();
+  ctx.setFillColor(Color.white()); ctx.fillEllipse(new Rect(cx - W / 30, cy - W / 30, W / 15, W / 15));
+  return ctx.getImage();
+}
+
+const RATING_COLOR = { "extreme fear": "#e5484d", "fear": "#f08c3a", "neutral": "#c9c9c9", "greed": "#7cc96b", "extreme greed": "#2fb36b" };
+// 色はCNNの判定に合わせる（四捨五入で25でも判定が「極度の恐怖」なら赤）
+const fgCol = (fg) => RATING_COLOR[fg.rating] ? new Color(RATING_COLOR[fg.rating]) : fgColor(fg.score);
+
+function fgTile(parent, fg, width, big) {
+  const s = parent.addStack();
+  s.layoutVertically(); s.backgroundColor = C.card; s.cornerRadius = 10; s.setPadding(6, 8, 6, 8);
+  if (width) s.size = new Size(width, 0);
+  const t = s.addText("Fear & Greed");
+  t.font = Font.semiboldSystemFont(10); t.textColor = C.muted; t.lineLimit = 1;
+  s.addSpacer(2);
+  if (!fg) { const e = s.addText("—"); e.font = Font.boldSystemFont(15); e.textColor = C.muted; return s; }
+  const h = s.addStack(); h.centerAlignContent(); h.spacing = 6;
+  const gw = big ? 64 : 50, img = h.addImage(gaugeImage(fg.score, 120, 66));
+  img.imageSize = new Size(gw, gw * 66 / 120);
+  const v = h.addStack(); v.layoutVertically();
+  const n = v.addText(String(fg.score));
+  n.font = Font.boldRoundedSystemFont(big ? 20 : 16); n.textColor = fgCol(fg);
+  const r = v.addText(RATING_JA[fg.rating] || fg.rating);
+  r.font = Font.semiboldSystemFont(9); r.textColor = fgCol(fg); r.lineLimit = 1; r.minimumScaleFactor = 0.7;
+  return s;
+}
+
 function row(w) { const r = w.addStack(); r.spacing = 6; return r; }
 
 // すべてのデータを取る（ライブ表示用）
@@ -148,7 +192,7 @@ async function build() {
 
   const r1 = row(w);
   tile(r1, "VIX", vix, m(vixOpts, w2));
-  tile(r1, "Fear & Greed", fgQ, m(fgOpts, w2));
+  fgTile(r1, fg, w2, big);
   w.addSpacer(6);
   const r2 = row(w);
   if (fam === "small") {
@@ -175,7 +219,8 @@ body{background:#0e1117;color:#eef1f6;font:15px -apple-system,system-ui,sans-ser
   padding:calc(14px + env(safe-area-inset-top)) 12px calc(20px + env(safe-area-inset-bottom))}
 h1{font-size:20px;font-weight:700;display:flex;justify-content:space-between;align-items:baseline}
 #st{font-size:12px;color:#8a93a6;font-weight:500}
-h2{font-size:13px;color:#8a93a6;font-weight:600;margin:16px 2px 6px}
+.g+.g{margin-top:8px}#root{margin-top:12px}
+.fgw{display:flex;align-items:center;gap:8px;margin-top:2px}.fgw svg{width:62%;max-width:130px;height:auto;flex:none}
 .g{display:grid;gap:8px}.g3{grid-template-columns:repeat(3,minmax(0,1fr))}.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
 .c{background:#161b26;border:1px solid #262d3d;border-radius:12px;padding:9px 10px;min-width:0}
 .n{font-size:11px;color:#8a93a6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -194,19 +239,31 @@ function render(D){
     let v=o.text||fmt(q.last,o.digits??2), sub, cls;
     if(o.sub!==undefined){sub=o.sub;cls=o.subCls||"mu";}
     else{const up=q.chg>=0, good=o.inv?!up:up; cls=good?"up":"dn";
-      sub=(up?"▲ ":"▼ ")+(q.chg>=0?"+":"")+fmt(q.chg,o.digits??2)+"（"+(q.pct>=0?"+":"")+q.pct.toFixed(2)+"%）";}
+      sub=(up?"▲ ":"▼ ")+(o.short?"":(q.chg>=0?"+":"")+fmt(q.chg,o.digits??2)+" ")+(q.pct>=0?"+":"")+q.pct.toFixed(2)+"%";}
     return '<div class="c flash"><div class="n">'+name+'</div><div class="v" style="'+(o.color?"color:"+o.color:"")+'">'+v+'</div><div class="d '+cls+'">'+sub+'</div></div>';
   };
   const fgc=s=>s<25?"#e5484d":s<45?"#f08c3a":s<55?"#c9c9c9":s<75?"#7cc96b":"#2fb36b";
   const vxc=v=>v<15?"#2fb36b":v<20?"#7cc96b":v<30?"#f08c3a":"#e5484d";
   const RJ={"extreme fear":"極度の恐怖","fear":"恐怖","neutral":"中立","greed":"強欲","extreme greed":"極度の強欲"};
   const S=${JSON.stringify(SUNDAY.map(m => ({ name: m.name, digits: m.digits })))};
-  const sent='<h2>センチメント</h2><div class="g g2">'
-    +card("VIX",D.vix,{inv:true,color:D.vix?vxc(D.vix.last):""})
-    +card("Fear & Greed",D.fg?{last:D.fg.score}:null,{text:D.fg?String(D.fg.score):"",color:D.fg?fgc(D.fg.score):"",
-      sub:D.fg?(RJ[D.fg.rating]||D.fg.rating)+"（前日 "+D.fg.prev+"）":"",subCls:"mu"})+'</div>';
-  const sunday='<h2>サンデー（IG証券 週末CFD）'+(D.weekend?'':'・前の週末の値')+'</h2><div class="g g3">'
-    +S.map((m,i)=>card(m.name,D.sun[i],{digits:m.digits})).join("")+'</div>';
+  // Fear & Greed の半円メーター（SVG）
+  const gauge=(v)=>{const cx=60,cy=62,R=56,r=34,P=(x,rad)=>{const a=Math.PI*(1-x/100);return [cx+rad*Math.cos(a),cy-rad*Math.sin(a)]};
+    const segs=[[0,25,"#e5484d"],[25,45,"#f08c3a"],[45,55,"#9aa1ad"],[55,75,"#7cc96b"],[75,100,"#2fb36b"]];
+    let out=segs.map(([a,b,c])=>{const g=0.9,[x1,y1]=P(a+g,R),[x2,y2]=P(b-g,R),[x3,y3]=P(b-g,r),[x4,y4]=P(a+g,r);
+      return '<path fill="'+c+'" d="M'+x1+' '+y1+' A'+R+' '+R+' 0 0 1 '+x2+' '+y2+' L'+x3+' '+y3+' A'+r+' '+r+' 0 0 0 '+x4+' '+y4+'Z"/>'}).join("");
+    const [nx,ny]=P(Math.max(0,Math.min(100,v)),R*0.92);
+    out+='<line x1="'+cx+'" y1="'+cy+'" x2="'+nx+'" y2="'+ny+'" stroke="#fff" stroke-width="3.5" stroke-linecap="round"/><circle cx="'+cx+'" cy="'+cy+'" r="5" fill="#fff"/>';
+    return '<svg viewBox="0 0 120 68">'+out+'</svg>'};
+  const RC={"extreme fear":"#e5484d","fear":"#f08c3a","neutral":"#c9c9c9","greed":"#7cc96b","extreme greed":"#2fb36b"};
+  const fcol=D.fg?(RC[D.fg.rating]||fgc(D.fg.score)):"";
+  const fgCard=D.fg?'<div class="c flash"><div class="n">Fear &amp; Greed</div><div class="fgw">'+gauge(D.fg.score)
+      +'<div><div class="v" style="color:'+fcol+'">'+D.fg.score+'</div><div class="d" style="color:'+fcol+'">'
+      +(RJ[D.fg.rating]||D.fg.rating)+'</div><div class="d mu">前日 '+D.fg.prev+'</div></div></div></div>'
+    :card("Fear & Greed",null);
+  const sent='<div class="g g2">'+card("VIX",D.vix,{inv:true,color:D.vix?vxc(D.vix.last):""})+fgCard+'</div>';
+  // 平日はサンデーが止まっているので数字をグレーに
+  const sunday='<div class="g g3">'
+    +S.map((m,i)=>card(m.name,D.sun[i],{digits:m.digits,short:true,color:D.weekend?"":"#8a93a6"})).join("")+'</div>';
   document.getElementById("root").innerHTML = sent+sunday;
   const t=new Date(D.at);
   document.getElementById("st").textContent=t.getHours()+":"+String(t.getMinutes()).padStart(2,"0")+":"+String(t.getSeconds()).padStart(2,"0")+" 更新・${LIVE_SEC}秒ごと";
