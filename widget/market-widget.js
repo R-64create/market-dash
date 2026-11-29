@@ -78,7 +78,8 @@ function isWeekend() {
 async function safe(p) { try { return await p; } catch (e) { return null; } }
 
 // ───────── 表示 ─────────
-const RATING_JA = { "extreme fear": "極度の恐怖", "fear": "恐怖", "neutral": "中立", "greed": "強欲", "extreme greed": "極度の強欲" };
+// Fear & Greed の判定は英語表記（CNNと同じ）
+const RATING_JA = { "extreme fear": "EXTREME FEAR", "fear": "FEAR", "neutral": "NEUTRAL", "greed": "GREED", "extreme greed": "EXTREME GREED" };
 function fgColor(s) {
   return new Color(s < 25 ? "#e5484d" : s < 45 ? "#f08c3a" : s < 55 ? "#c9c9c9" : s < 75 ? "#7cc96b" : "#2fb36b");
 }
@@ -130,6 +131,54 @@ function gaugeImage(score, W = 120, H = 66) {
   ctx.addPath(nd); ctx.setStrokeColor(Color.white()); ctx.setLineWidth(W / 40); ctx.strokePath();
   ctx.setFillColor(Color.white()); ctx.fillEllipse(new Rect(cx - W / 30, cy - W / 30, W / 15, W / 15));
   return ctx.getImage();
+}
+
+// VIX の横バー（0〜50を4色：15未満 安定／20未満 平常／30未満 警戒／30以上 恐怖）
+const VIX_SEGS = [[0, 15, "#2fb36b"], [15, 20, "#7cc96b"], [20, 30, "#f08c3a"], [30, 50, "#e5484d"]];
+const vixLabel = (v) => v < 15 ? "安定" : v < 20 ? "平常" : v < 30 ? "警戒" : "恐怖";
+function vixBarImage(v, W = 200, H = 16) {
+  const ctx = new DrawContext();
+  ctx.size = new Size(W, H); ctx.opaque = false; ctx.respectScreenScale = true;
+  const bh = H * 0.45, y = (H - bh) / 2, x = (n) => Math.min(n, 50) / 50 * W;
+  // 4色の帯（両端は丸）
+  const cap = bh / 2;
+  for (const [a, b, c] of VIX_SEGS) {
+    ctx.setFillColor(new Color(c));
+    const x1 = Math.max(x(a), cap), x2 = Math.min(x(b), W - cap);
+    ctx.fillRect(new Rect(x1, y, x2 - x1, bh));
+  }
+  ctx.setFillColor(new Color(VIX_SEGS[0][2])); ctx.fillEllipse(new Rect(0, y, bh, bh));
+  ctx.setFillColor(new Color(VIX_SEGS[VIX_SEGS.length - 1][2])); ctx.fillEllipse(new Rect(W - bh, y, bh, bh));
+  // 現在値のつまみ
+  const mx = Math.max(2, Math.min(W - 2, x(v))), mw = Math.max(3, W / 50);
+  ctx.setFillColor(new Color("#0e1117"));
+  const o = new Path(); o.addRoundedRect(new Rect(mx - mw / 2 - 1.5, 0, mw + 3, H), mw, mw); ctx.addPath(o); ctx.fillPath();
+  ctx.setFillColor(Color.white());
+  const k = new Path(); k.addRoundedRect(new Rect(mx - mw / 2, 1.5, mw, H - 3), mw / 2, mw / 2); ctx.addPath(k); ctx.fillPath();
+  return ctx.getImage();
+}
+
+function vixTile(parent, q, width, big) {
+  const s = parent.addStack();
+  s.layoutVertically(); s.backgroundColor = C.card; s.cornerRadius = 10; s.setPadding(6, 8, 6, 8);
+  if (width) s.size = new Size(width, 0);
+  const t = s.addText("VIX");
+  t.font = Font.semiboldSystemFont(10); t.textColor = C.muted;
+  s.addSpacer(1);
+  if (!q) { const e = s.addText("—"); e.font = Font.boldSystemFont(15); e.textColor = C.muted; return s; }
+  const col = vixColor(q.last);
+  const h = s.addStack(); h.bottomAlignContent(); h.spacing = 5;
+  const v = h.addText(q.last.toFixed(2)); v.font = Font.boldRoundedSystemFont(big ? 20 : 16); v.textColor = col;
+  const l = h.addText(vixLabel(q.last)); l.font = Font.boldSystemFont(big ? 12 : 10); l.textColor = col;
+  h.addSpacer();
+  const up = q.chg >= 0;
+  const c = h.addText(`${up ? "▲" : "▼"}${q.pct >= 0 ? "+" : ""}${q.pct.toFixed(1)}%`);
+  c.font = Font.semiboldSystemFont(9); c.textColor = up ? C.down : C.up; c.lineLimit = 1;
+  s.addSpacer(4);
+  const iw = (width || 140) - 16;
+  const img = s.addImage(vixBarImage(q.last, 200, 16));
+  img.imageSize = new Size(iw, iw * 16 / 200);
+  return s;
 }
 
 const RATING_COLOR = { "extreme fear": "#e5484d", "fear": "#f08c3a", "neutral": "#c9c9c9", "greed": "#7cc96b", "extreme greed": "#2fb36b" };
@@ -191,7 +240,7 @@ async function build() {
   const m = (o, width) => Object.assign({}, o, { w: width });
 
   const r1 = row(w);
-  tile(r1, "VIX", vix, m(vixOpts, w2));
+  vixTile(r1, vix, w2, big);
   fgTile(r1, fg, w2, big);
   w.addSpacer(6);
   const r2 = row(w);
@@ -220,7 +269,13 @@ body{background:#0e1117;color:#eef1f6;font:15px -apple-system,system-ui,sans-ser
 h1{font-size:20px;font-weight:700;display:flex;justify-content:space-between;align-items:baseline}
 #st{font-size:12px;color:#8a93a6;font-weight:500}
 .g+.g{margin-top:8px}#root{margin-top:12px}
-.fgw{display:flex;align-items:center;gap:8px;margin-top:2px}.fgw svg{width:62%;max-width:130px;height:auto;flex:none}
+.vrow{display:flex;align-items:baseline;gap:6px}.vl{font-size:14px;font-weight:700}
+.vbar{position:relative;height:8px;border-radius:4px;margin:10px 0 2px;
+  background:linear-gradient(90deg,#2fb36b 0 30%,#7cc96b 30% 40%,#f08c3a 40% 60%,#e5484d 60%)}
+.vbar i{position:absolute;top:-4px;width:5px;height:16px;margin-left:-2.5px;background:#fff;border-radius:3px;box-shadow:0 0 0 2px #161b26}
+.vt{position:relative;height:13px;font-size:10px;color:#8a93a6}.vt span{position:absolute;transform:translateX(-50%)}
+.vt span:first-child,.vt span:last-child{transform:none}
+.fgw{display:flex;align-items:center;gap:8px;margin-top:2px}.fgw svg{width:52%;max-width:130px;height:auto;flex:none}.fgw>div{min-width:0}.fgw .d{white-space:normal;line-height:1.2;font-size:11px}
 .g{display:grid;gap:8px}.g3{grid-template-columns:repeat(3,minmax(0,1fr))}.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
 .c{background:#161b26;border:1px solid #262d3d;border-radius:12px;padding:9px 10px;min-width:0}
 .n{font-size:11px;color:#8a93a6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -244,7 +299,7 @@ function render(D){
   };
   const fgc=s=>s<25?"#e5484d":s<45?"#f08c3a":s<55?"#c9c9c9":s<75?"#7cc96b":"#2fb36b";
   const vxc=v=>v<15?"#2fb36b":v<20?"#7cc96b":v<30?"#f08c3a":"#e5484d";
-  const RJ={"extreme fear":"極度の恐怖","fear":"恐怖","neutral":"中立","greed":"強欲","extreme greed":"極度の強欲"};
+  const RJ={"extreme fear":"EXTREME FEAR","fear":"FEAR","neutral":"NEUTRAL","greed":"GREED","extreme greed":"EXTREME GREED"};
   const S=${JSON.stringify(SUNDAY.map(m => ({ name: m.name, digits: m.digits })))};
   // Fear & Greed の半円メーター（SVG）
   const gauge=(v)=>{const cx=60,cy=62,R=56,r=34,P=(x,rad)=>{const a=Math.PI*(1-x/100);return [cx+rad*Math.cos(a),cy-rad*Math.sin(a)]};
@@ -260,7 +315,16 @@ function render(D){
       +'<div><div class="v" style="color:'+fcol+'">'+D.fg.score+'</div><div class="d" style="color:'+fcol+'">'
       +(RJ[D.fg.rating]||D.fg.rating)+'</div><div class="d mu">前日 '+D.fg.prev+'</div></div></div></div>'
     :card("Fear & Greed",null);
-  const sent='<div class="g g2">'+card("VIX",D.vix,{inv:true,color:D.vix?vxc(D.vix.last):""})+fgCard+'</div>';
+  // VIX：数値＋判定＋横バー（0〜50を4色）
+  const vlab=v=>v<15?"安定":v<20?"平常":v<30?"警戒":"恐怖";
+  const vixCard=D.vix?(()=>{const q=D.vix,c=vxc(q.last),up=q.chg>=0,pos=Math.min(q.last,50)/50*100;
+    return '<div class="c flash"><div class="n">VIX</div>'
+      +'<div class="vrow"><span class="v" style="color:'+c+'">'+q.last.toFixed(2)+'</span><span class="vl" style="color:'+c+'">'+vlab(q.last)+'</span></div>'
+      +'<div class="d '+(up?"dn":"up")+'">'+(up?"▲ +":"▼ ")+q.chg.toFixed(2)+" "+(q.pct>=0?"+":"")+q.pct.toFixed(2)+'%</div>'
+      +'<div class="vbar"><i style="left:'+pos.toFixed(1)+'%"></i></div>'
+      +'<div class="vt"><span style="left:0">0</span><span style="left:30%">15</span><span style="left:40%">20</span><span style="left:60%">30</span><span style="right:0">50+</span></div></div>'})()
+    :card("VIX",null);
+  const sent='<div class="g g2">'+vixCard+fgCard+'</div>';
   // 平日はサンデーが止まっているので数字をグレーに
   const sunday='<div class="g g3">'
     +S.map((m,i)=>card(m.name,D.sun[i],{digits:m.digits,short:true,color:D.weekend?"":"#8a93a6"})).join("")+'</div>';
