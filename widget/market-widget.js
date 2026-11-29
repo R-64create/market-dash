@@ -350,8 +350,9 @@ h1{font-size:20px;font-weight:700;display:flex;justify-content:space-between;ali
 .sc .row{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-top:2px}
 .sc .v{font-size:26px}
 .sc .chg{font-size:14px;font-weight:700;font-variant-numeric:tabular-nums}
-.sch{display:block;width:100%;height:110px;margin-top:10px;border-radius:6px;background:linear-gradient(#1b2130,#161b26)}
-.nochart{margin-top:10px;padding:14px 10px;border:1px dashed #2f3747;border-radius:8px;font-size:12px;color:#8a93a6;line-height:1.5}
+/* 値動きグラフ：「世界の株価」のチャート部分だけを切り抜いて表示（触っても動かない） */
+.cw{position:relative;overflow:hidden;border-radius:8px;background:#fff;margin-top:10px}
+.cw iframe{position:absolute;left:0;top:0;width:720px;height:1100px;border:0;transform-origin:0 0;pointer-events:none}
 .rbar{position:relative;height:8px;border-radius:4px;background:#2a3142;margin:14px 0 4px}
 .rbar .fill{position:absolute;top:0;bottom:0;border-radius:4px}
 .rbar .ref{position:absolute;top:-5px;width:2px;height:18px;margin-left:-1px;background:#8a93a6;border-radius:1px}
@@ -375,7 +376,11 @@ h1{font-size:20px;font-weight:700;display:flex;justify-content:space-between;ali
 </style></head><body>
 <h1>マーケット <span id="st">読み込み中…</span></h1>
 <div id="root"></div>
-<div id="sun"></div>
+<div id="sun">
+  <div class="c sc"><div id="sh0"></div><div class="cw"><iframe src="https://nikkei225jp.com/_ssi/if/?c=737" scrolling="no"></iframe></div><div id="sl0"></div></div>
+  <div class="c sc"><div id="sh1"></div><div class="cw"><iframe src="https://nikkei225jp.com/_ssi/if/?c=738" scrolling="no"></iframe></div><div id="sl1"></div></div>
+  <div class="c sc"><div id="sh2"></div><div class="cw"><iframe src="https://nikkei225jp.com/_ssi/if/?c=739" scrolling="no"></iframe></div><div id="sl2"></div></div>
+</div>
 <script>
 function render(D){
   const fmt=(n,d)=>n.toLocaleString("en-US",{minimumFractionDigits:d,maximumFractionDigits:d});
@@ -417,45 +422,31 @@ function render(D){
   const sent='<div class="g g2">'+vixCard+fgCard+'</div>';
   document.getElementById("root").innerHTML = sent;
   // サンデー3銘柄：大きな価格＋金曜の現物終値比＋今日の値幅バー（グレーの縦線＝金曜終値）
-  const sunCard=(m,q,i)=>{
-    if(!q) return '<div class="c sc"><div class="n">'+m.name+'</div><div class="v mu">—</div></div>';
-    const d=2, up=q.chg>=0, col=up?"#2fb36b":"#e5484d", dim=D.weekend?"":"color:#8a93a6";
-    // 値動きグラフ（今週末に記録した価格の推移。点線＝金曜終値）
-    const pts=(D.hist&&D.hist[i])||[];
-    let chart='<div class="nochart">値動きを記録中です。ライブ表示を開いている間（30秒ごと）や、ウィジェットが更新されるたびに点が増えていきます</div>';
-    if(pts.length>=2){
-      const step=Math.max(1,Math.ceil(pts.length/300)), P=pts.filter((p,k)=>k%step===0||k===pts.length-1);
-      const t0=P[0][0], t1=P[P.length-1][0], ts=(t1-t0)||1;
-      const vals=P.map(p=>p[1]).concat(q.ref!=null?[q.ref]:[]);
-      let lo=Math.min(...vals), hi=Math.max(...vals); const pad=(hi-lo)*0.12||Math.abs(hi)*0.001||1; lo-=pad; hi+=pad;
-      const W=320,H=110,X=t=>((t-t0)/ts*W).toFixed(1),Y=v=>(H-(v-lo)/(hi-lo)*H).toFixed(1);
-      const line=P.map(p=>X(p[0])+','+Y(p[1])).join(' ');
-      const gid='g'+i;
-      chart='<svg class="sch" viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none">'
-        +'<defs><linearGradient id="'+gid+'" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="'+col+'" stop-opacity=".35"/><stop offset="1" stop-color="'+col+'" stop-opacity="0"/></linearGradient></defs>'
-        +'<polygon points="0,'+H+' '+line+' '+W+','+H+'" fill="url(#'+gid+')"/>'
-        +(q.ref!=null?'<line x1="0" x2="'+W+'" y1="'+Y(q.ref)+'" y2="'+Y(q.ref)+'" stroke="#8a93a6" stroke-dasharray="3 4" vector-effect="non-scaling-stroke"/>':'')
-        +'<polyline points="'+line+'" fill="none" stroke="'+col+'" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>'
-        +'</svg>';
-      const tt=x=>{const z=new Date(x);return (z.getMonth()+1)+'/'+z.getDate()+' '+z.getHours()+':'+String(z.getMinutes()).padStart(2,'0')};
-      chart+='<div class="rl"><span>'+tt(t0)+'</span><span>'+tt(t1)+'</span></div>';
-    }
-    const bar=chart+(q.high!=null&&q.low!=null?'<div class="rl" style="margin-top:2px"><span>安値 '+fmt(q.low,d)+'</span>'
-      +(q.ref!=null?'<span>┄ 金曜終値 '+fmt(q.ref,d)+'</span>':'')+'<span>高値 '+fmt(q.high,d)+'</span></div>':'');
-    return '<div class="c sc flash"><div class="top"><span class="n">'+m.name+'</span><span class="tag">IG</span></div>'
+  // サンデー3銘柄：上に価格と金曜の現物終値比、下に安値・金曜終値・高値（グラフ部分は書き換えない）
+  S.forEach((m,i)=>{
+    const q=D.sun[i], d=2, H=document.getElementById("sh"+i), L=document.getElementById("sl"+i);
+    if(!q){H.innerHTML='<div class="top"><span class="n">'+m.name+'</span><span class="tag">IG</span></div><div class="v mu">—</div>';L.innerHTML="";return;}
+    const up=q.chg>=0, col=up?"#2fb36b":"#e5484d", dim=D.weekend?"":"color:#8a93a6";
+    H.innerHTML='<div class="top"><span class="n">'+m.name+'</span><span class="tag">IG</span></div>'
       +'<div class="row"><span class="v" style="'+dim+'">'+fmt(q.last,d)+'</span>'
-      +'<span class="chg" style="color:'+col+'">'+(up?"▲ +":"▼ ")+fmt(q.chg,d)+'（'+(q.pct>=0?"+":"")+q.pct.toFixed(2)+'%）</span></div>'
-      +bar+'</div>';
-  };
-  document.getElementById("sun").innerHTML=S.map((m,i)=>sunCard(m,D.sun[i],i)).join("");
+      +'<span class="chg" style="color:'+col+'">'+(up?"▲ +":"▼ ")+fmt(q.chg,d)+'（'+(q.pct>=0?"+":"")+q.pct.toFixed(2)+'%）</span></div>';
+    L.innerHTML=q.high!=null&&q.low!=null?'<div class="rl" style="margin-top:6px"><span>安値 '+fmt(q.low,d)+'</span>'
+      +(q.ref!=null?'<span>金曜終値 '+fmt(q.ref,d)+'</span>':'')+'<span>高値 '+fmt(q.high,d)+'</span></div>':'';
+  });
   const t=new Date(D.at);
   document.getElementById("st").textContent=t.getHours()+":"+String(t.getMinutes()).padStart(2,"0")+":"+String(t.getSeconds()).padStart(2,"0")+" 更新・${LIVE_SEC}秒ごと";
 }
+// グラフの切り抜き：「世界の株価」のページ（幅720px）の、上から497px〜高さ238pxの部分（チャート本体）
+const CROP_TOP=497, CROP_H=238, VIEW_W=720;
+function fit(){document.querySelectorAll('.cw').forEach(w=>{const k=w.clientWidth/VIEW_W; if(!k) return;
+  w.style.height=(CROP_H*k)+'px';w.querySelector('iframe').style.transform='scale('+k+') translateY(-'+CROP_TOP+'px)';});}
+new ResizeObserver(fit).observe(document.body);
+window.addEventListener('load',fit);[200,800,2000].forEach(t=>setTimeout(fit,t));fit();
 </script></body></html>`;
 
 async function live() {
   const wv = new WebView();
-  await wv.loadHTML(LIVE_HTML);
+  await wv.loadHTML(LIVE_HTML, "https://nikkei225jp.com/");
   const update = async () => {
     try {
       const D = await fetchAll();
