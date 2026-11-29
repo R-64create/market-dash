@@ -520,7 +520,7 @@ def sunday_grid_html(pages) -> str:
 <style>
 body{{margin:0;font-family:sans-serif;color:#eef1f6;background:transparent}}
 .g{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}}
-@media(max-width:520px){{.g{{grid-template-columns:minmax(0,1fr)}}}}
+@media(max-width:520px){{.g{{gap:6px}}.t{{padding:6px;border-radius:10px}}.h{{font-size:12px;margin-bottom:4px}}}}
 .t{{background:#161b26;border:1px solid #262d3d;border-radius:14px;padding:10px;min-width:0}}
 .h{{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:14px}}
 .h a{{color:#8ab4ff;font-size:12px;text-decoration:none}}
@@ -638,7 +638,7 @@ SWIPE_CSS = """<style>
   @media (prefers-reduced-motion: reduce){#to-top{transition:none}}
   </style>"""
 st.html(SWIPE_CSS)
-APP_VERSION = "v7"
+APP_VERSION = "v8"
 # 見出し（マーケット／サンデー）を作るJSは、ページの上のほうで読み込む
 components.html(SWIPE_JS, height=0)
 
@@ -648,7 +648,7 @@ with st.container(horizontal=True, wrap=False, gap=None, key="swipe"):
     with st.container(key="pg_sunday"):
         st.caption("土日に取引されるIG証券のCFD（表示は「世界の株価」）。月曜の寄り付きの目安に")
         # スマホ（1列）でも全部入る高さ。中身に合わせて自動で縮む
-        components.html(sunday_grid_html(SUNDAY_PAGES), height=len(SUNDAY_PAGES) * 400)
+        components.html(sunday_grid_html(SUNDAY_PAGES), height=(len(SUNDAY_PAGES) + 1) // 2 * 400)
         # タイルの中は触れない設定なので、別画面で開くボタンはここに並べる
         cols = st.columns(2)
         for i, (label, url) in enumerate(SUNDAY_PAGES):
