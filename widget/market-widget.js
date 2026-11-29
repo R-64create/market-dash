@@ -161,18 +161,38 @@ function tile(parent, name, q, opts = {}) {
 }
 
 // Fear & Greed の半円メーター（0〜100を5色に塗り分け、針で現在値を指す）
+// グラデーション：色の位置（0〜100）と色を並べ、その間をなめらかにつなぐ
+function hex2rgb(h) { const n = parseInt(h.slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; }
+function gradAt(stops, t) {
+  if (t <= stops[0][0]) return stops[0][1];
+  for (let i = 1; i < stops.length; i++) {
+    if (t <= stops[i][0]) {
+      const [p0, c0] = stops[i - 1], [p1, c1] = stops[i], f = (t - p0) / (p1 - p0);
+      const a = hex2rgb(c0), b = hex2rgb(c1);
+      return "#" + a.map((x, k) => Math.round(x + (b[k] - x) * f).toString(16).padStart(2, "0")).join("");
+    }
+  }
+  return stops[stops.length - 1][1];
+}
+// Fear & Greed：赤→黄→白→緑→青（各ゾーンの真ん中がその色）
+const FG_GRAD = [[0, "#e5484d"], [12.5, "#e5484d"], [35, "#f5c542"], [50, "#f2f4f7"], [65, "#2fb36b"], [87.5, "#3b82f6"], [100, "#3b82f6"]];
+// VIX（0〜50を0〜100%で）：青→白→黄→赤
+const VIX_GRAD = [[0, "#3b82f6"], [15, "#3b82f6"], [35, "#f2f4f7"], [50, "#f5c542"], [80, "#e5484d"], [100, "#e5484d"]];
+
 const FG_SEGS = [[0, 25, "#e5484d"], [25, 45, "#f5c542"], [45, 55, "#f2f4f7"], [55, 75, "#2fb36b"], [75, 100, "#3b82f6"]]; // 赤・黄・白・緑・青
 function gaugeImage(score, W = 120, H = 66) {
   const ctx = new DrawContext();
   ctx.size = new Size(W, H); ctx.opaque = false; ctx.respectScreenScale = true;
   const cx = W / 2, cy = H - 5, R = W / 2 - 3, r = R * 0.6;
   const pt = (v, rad) => { const a = Math.PI * (1 - v / 100); return new Point(cx + rad * Math.cos(a), cy - rad * Math.sin(a)); };
-  for (const [a, b, c] of FG_SEGS) {
-    const g = 0.9, n = 14, pts = [];
-    for (let i = 0; i <= n; i++) pts.push(pt(a + g + (b - a - 2 * g) * i / n, R));
-    for (let i = n; i >= 0; i--) pts.push(pt(a + g + (b - a - 2 * g) * i / n, r));
+  // 細い扇形を100枚並べてグラデーションにする
+  const N = 100;
+  for (let i = 0; i < N; i++) {
+    const a = i * 100 / N, b = (i + 1) * 100 / N + 0.3, pts = [];
+    for (let j = 0; j <= 2; j++) pts.push(pt(a + (b - a) * j / 2, R));
+    for (let j = 2; j >= 0; j--) pts.push(pt(a + (b - a) * j / 2, r));
     const p = new Path(); p.addLines(pts); p.closeSubpath();
-    ctx.addPath(p); ctx.setFillColor(new Color(c)); ctx.fillPath();
+    ctx.addPath(p); ctx.setFillColor(new Color(gradAt(FG_GRAD, (a + b) / 2))); ctx.fillPath();
   }
   const v = Math.max(0, Math.min(100, score));
   const nd = new Path(); nd.move(new Point(cx, cy)); nd.addLine(pt(v, R * 0.92));
@@ -188,15 +208,15 @@ function vixBarImage(v, W = 200, H = 16) {
   const ctx = new DrawContext();
   ctx.size = new Size(W, H); ctx.opaque = false; ctx.respectScreenScale = true;
   const bh = H * 0.45, y = (H - bh) / 2, x = (n) => Math.min(n, 50) / 50 * W;
-  // 4色の帯（両端は丸）
-  const cap = bh / 2;
-  for (const [a, b, c] of VIX_SEGS) {
-    ctx.setFillColor(new Color(c));
-    const x1 = Math.max(x(a), cap), x2 = Math.min(x(b), W - cap);
-    ctx.fillRect(new Rect(x1, y, x2 - x1, bh));
+  // グラデーションの帯（細い縦線を並べる。両端は丸）
+  const cap = bh / 2, N = 120;
+  for (let i = 0; i < N; i++) {
+    const x1 = cap + (W - 2 * cap) * i / N, w = (W - 2 * cap) / N + 0.5;
+    ctx.setFillColor(new Color(gradAt(VIX_GRAD, (x1 + w / 2) / W * 100)));
+    ctx.fillRect(new Rect(x1, y, w, bh));
   }
-  ctx.setFillColor(new Color(VIX_SEGS[0][2])); ctx.fillEllipse(new Rect(0, y, bh, bh));
-  ctx.setFillColor(new Color(VIX_SEGS[VIX_SEGS.length - 1][2])); ctx.fillEllipse(new Rect(W - bh, y, bh, bh));
+  ctx.setFillColor(new Color(gradAt(VIX_GRAD, 0))); ctx.fillEllipse(new Rect(0, y, bh, bh));
+  ctx.setFillColor(new Color(gradAt(VIX_GRAD, 100))); ctx.fillEllipse(new Rect(W - bh, y, bh, bh));
   // 現在値のつまみ
   const mx = Math.max(2, Math.min(W - 2, x(v))), mw = Math.max(3, W / 50);
   ctx.setFillColor(new Color("#0e1117"));
@@ -326,7 +346,7 @@ h1{font-size:20px;font-weight:700;display:flex;justify-content:space-between;ali
 
 .vrow{display:flex;align-items:baseline;gap:6px}.vl{font-size:14px;font-weight:700}
 .vbar{position:relative;height:8px;border-radius:4px;margin:10px 0 2px;
-  background:linear-gradient(90deg,#3b82f6 0 30%,#f2f4f7 30% 40%,#f5c542 40% 60%,#e5484d 60%)}
+  background:linear-gradient(90deg,#3b82f6 0 15%,#f2f4f7 35%,#f5c542 50%,#e5484d 80%)}
 .vbar i{position:absolute;top:-4px;width:5px;height:16px;margin-left:-2.5px;background:#fff;border-radius:3px;box-shadow:0 0 0 2px #161b26}
 .vt{position:relative;height:13px;font-size:10px;color:#8a93a6}.vt span{position:absolute;transform:translateX(-50%)}
 .vt span:first-child,.vt span:last-child{transform:none}
@@ -363,9 +383,13 @@ function render(D){
   const S=${JSON.stringify(SUNDAY.map(m => ({ name: m.name, digits: m.digits })))};
   // Fear & Greed の半円メーター（SVG）
   const gauge=(v)=>{const cx=60,cy=62,R=56,r=34,P=(x,rad)=>{const a=Math.PI*(1-x/100);return [cx+rad*Math.cos(a),cy-rad*Math.sin(a)]};
-    const segs=[[0,25,"#e5484d"],[25,45,"#f5c542"],[45,55,"#f2f4f7"],[55,75,"#2fb36b"],[75,100,"#3b82f6"]];
-    let out=segs.map(([a,b,c])=>{const g=0.9,[x1,y1]=P(a+g,R),[x2,y2]=P(b-g,R),[x3,y3]=P(b-g,r),[x4,y4]=P(a+g,r);
-      return '<path fill="'+c+'" d="M'+x1+' '+y1+' A'+R+' '+R+' 0 0 1 '+x2+' '+y2+' L'+x3+' '+y3+' A'+r+' '+r+' 0 0 0 '+x4+' '+y4+'Z"/>'}).join("");
+    const st=[[0,"#e5484d"],[12.5,"#e5484d"],[35,"#f5c542"],[50,"#f2f4f7"],[65,"#2fb36b"],[87.5,"#3b82f6"],[100,"#3b82f6"]];
+    const hx=h=>{const n=parseInt(h.slice(1),16);return[n>>16&255,n>>8&255,n&255]};
+    const at=t=>{for(let k=1;k<st.length;k++)if(t<=st[k][0]){const f=(t-st[k-1][0])/(st[k][0]-st[k-1][0]),a=hx(st[k-1][1]),b=hx(st[k][1]);
+      return 'rgb('+a.map((x,j)=>Math.round(x+(b[j]-x)*f)).join(',')+')'}return st[st.length-1][1]};
+    let out='';
+    for(let k=0;k<100;k++){const a=k,b=k+1.3,[x1,y1]=P(a,R),[x2,y2]=P(b,R),[x3,y3]=P(b,r),[x4,y4]=P(a,r);
+      out+='<path fill="'+at(k+0.5)+'" d="M'+x1+' '+y1+' A'+R+' '+R+' 0 0 1 '+x2+' '+y2+' L'+x3+' '+y3+' A'+r+' '+r+' 0 0 0 '+x4+' '+y4+'Z"/>';}
     const [nx,ny]=P(Math.max(0,Math.min(100,v)),R*0.92);
     out+='<line x1="'+cx+'" y1="'+cy+'" x2="'+nx+'" y2="'+ny+'" stroke="#fff" stroke-width="3.5" stroke-linecap="round"/><circle cx="'+cx+'" cy="'+cy+'" r="5" fill="#fff"/>';
     return '<svg viewBox="0 0 120 68">'+out+'</svg>'};
