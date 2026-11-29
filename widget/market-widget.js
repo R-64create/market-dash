@@ -1,8 +1,7 @@
 // マーケット一覧ウィジェット（iPhone / Scriptable 用）
-// 中サイズ：ナスダック100先物・S&P500先物・ダウ先物・ビットコイン・VIX・Fear&Greed
-//           （週末は先物の段がサンデー4銘柄に入れ替わる）
-// 大サイズ：上に加えてサンデー4銘柄（ナス・ダウ・ゴールド・オイル）とプットコールレシオ
-// 小サイズ：ナスダック100先物・VIX・Fear&Greed
+// 表示：VIX・Fear&Greed・サンデーナスダック・サンデー金・サンデーオイル
+// 小サイズ：VIX・Fear&Greed・サンデーナスダック
+// 中・大サイズ：5つすべて
 // ウィジェットをタップすると、Scriptableの中で「ライブ表示」が開き、30秒ごとに数字が自動更新される
 
 const LIVE_SEC = 30; // ライブ表示の更新間隔（秒）
@@ -49,30 +48,11 @@ async function fearGreed() {
   return { score: Math.round(fg.score), rating: fg.rating, prev: Math.round(fg.previous_close) };
 }
 
-async function putCall() {
-  // CBOEの日次統計：今日から過去へさかのぼって最新の営業日を探す
-  const d = new Date();
-  for (let i = 0; i < 10; i++) {
-    const ny = new Date(d.getTime() - i * 86400000 - 5 * 3600000);
-    const wd = ny.getUTCDay();
-    if (wd === 0 || wd === 6) continue;
-    const day = ny.toISOString().slice(0, 10);
-    try {
-      const j = await getJSON(`https://cdn.cboe.com/data/us/options/market_statistics/daily/${day}_daily_options`);
-      const m = {};
-      (j.ratios || []).forEach(x => m[x.name] = parseFloat(x.value));
-      if (m["TOTAL PUT/CALL RATIO"]) return { day, total: m["TOTAL PUT/CALL RATIO"], equity: m["EQUITY PUT/CALL RATIO"] };
-    } catch (e) { /* その日はデータなし */ }
-  }
-  return null;
-}
-
 // サンデー銘柄（IG証券の週末CFD）。IGの公開価格ページから売値・買値・前日比を読む
 const SUNDAY = [
-  { name: "サンデーナス", url: "https://www.ig.com/en/indices/markets-indices/weekend-us-tech-100-e1", digits: 0 },
-  { name: "サンデーダウ", url: "https://www.ig.com/en/indices/markets-indices/weekend-wall-street", digits: 0 },
+  { name: "サンデーナスダック", url: "https://www.ig.com/en/indices/markets-indices/weekend-us-tech-100-e1", digits: 0 },
   { name: "サンデー金", url: "https://www.ig.com/en/indices/markets-indices/weekend-gold", digits: 1 },
-  { name: "サンデー原油", url: "https://www.ig.com/en/indices/markets-indices/weekend-oil---us-crude", digits: 2, scale: 0.01 }, // IGはセント表示→ドルに
+  { name: "サンデーオイル", url: "https://www.ig.com/en/indices/markets-indices/weekend-oil---us-crude", digits: 2, scale: 0.01 }, // IGはセント表示→ドルに
 ];
 async function sunday(m) {
   const r = new Request(fresh(m.url));
@@ -135,22 +115,16 @@ function row(w) { const r = w.addStack(); r.spacing = 6; return r; }
 
 // すべてのデータを取る（ライブ表示用）
 async function fetchAll() {
-  const [nq, es, ym, btc, vix, fg, pc, ...sun] = await Promise.all([
-    safe(quote("NQ=F")), safe(quote("ES=F")), safe(quote("YM=F")), safe(quote("BTC-USD")),
-    safe(quote("^VIX")), safe(fearGreed()), safe(putCall()), ...SUNDAY.map(m => safe(sunday(m))),
+  const [vix, fg, ...sun] = await Promise.all([
+    safe(quote("^VIX")), safe(fearGreed()), ...SUNDAY.map(m => safe(sunday(m))),
   ]);
-  return { nq, es, ym, btc, vix, fg, pc, sun, weekend: isWeekend(), at: Date.now() };
+  return { vix, fg, sun, weekend: isWeekend(), at: Date.now() };
 }
 
 async function build() {
-  const fam = config.widgetFamily || "large";
-  const weekend = isWeekend();
-  const wantSunday = fam === "large" || (fam === "medium" && weekend);
-  const [nq, es, ym, btc, vix, fg, pc, ...sun] = await Promise.all([
-    safe(quote("NQ=F")), safe(quote("ES=F")), safe(quote("YM=F")), safe(quote("BTC-USD")),
-    safe(quote("^VIX")), safe(fearGreed()), fam === "large" ? safe(putCall()) : Promise.resolve(null),
-    ...SUNDAY.map(m => wantSunday ? safe(sunday(m)) : Promise.resolve(null)),
-  ]);
+  const fam = config.widgetFamily || "medium";
+  const D = await fetchAll();
+  const { vix, fg, sun, weekend } = D;
 
   const w = new ListWidget();
   w.backgroundColor = C.bg;
@@ -159,51 +133,35 @@ async function build() {
   w.url = "scriptable:///run/" + encodeURIComponent(Script.name());
   w.refreshAfterDate = new Date(Date.now() + 5 * 60 * 1000); // 5分後以降に更新を依頼（実際の間隔はiOSが決める）
 
+  const big = fam === "large";
   const fgQ = fg ? { last: fg.score, chg: 0, pct: 0 } : null;
   const fgOpts = fg ? { valueText: String(fg.score), valueColor: fgColor(fg.score),
-    sub: RATING_JA[fg.rating] || fg.rating, subColor: fgColor(fg.score) } : {};
-  const vixOpts = vix ? { inverse: true, valueColor: vixColor(vix.last) } : {};
+    sub: RATING_JA[fg.rating] || fg.rating, subColor: fgColor(fg.score), big } : { big };
+  const vixOpts = vix ? { inverse: true, valueColor: vixColor(vix.last), big } : { big };
+  // 平日はサンデーが止まっているので、前の週末の値をグレーで表示
+  const sunOpts = (i) => ({ digits: SUNDAY[i].digits, big, valueColor: weekend ? C.ink : C.muted });
 
   // ウィジェットの幅（iPhone 13 mini：小155・中/大329pt）から、タイル1枚の幅を決める
   const W = fam === "small" ? 155 : 329, inner = W - 20;
-  const w3 = Math.floor((inner - 12) / 3), w2 = Math.floor((inner - 6) / 2), w4 = Math.floor((inner - 18) / 4);
-  const sundayRow = () => {
-    const r = row(w);
-    SUNDAY.forEach((m, i) => tile(r, m.name, sun[i], { w: w4, digits: m.digits, small: true,
-      valueColor: weekend ? C.ink : C.muted }));
-  };
+  const w2 = Math.floor((inner - 6) / 2), w3 = Math.floor((inner - 12) / 3);
   const m = (o, width) => Object.assign({}, o, { w: width });
 
+  const r1 = row(w);
+  tile(r1, "VIX", vix, m(vixOpts, w2));
+  tile(r1, "Fear & Greed", fgQ, m(fgOpts, w2));
+  w.addSpacer(6);
+  const r2 = row(w);
   if (fam === "small") {
-    const r1 = row(w); tile(r1, "ナスダック100先物", nq, { w: inner, digits: 0 });
-    w.addSpacer(6);
-    const r2 = row(w); tile(r2, "VIX", vix, m(vixOpts, w2)); tile(r2, "F&G", fgQ, m(fgOpts, w2));
+    tile(r2, "サンデーナスダック", sun[0], m(sunOpts(0), inner));
   } else {
-    if (fam === "medium" && weekend) {
-      sundayRow(); // 週末は先物が止まっているので、サンデー4銘柄を表示
-    } else {
-      const r1 = row(w);
-      tile(r1, "ナスダック100", nq, { w: w3 }); tile(r1, "S&P500", es, { w: w3 }); tile(r1, "ダウ", ym, { w: w3, digits: 0 });
-    }
-    w.addSpacer(6);
-    const r2 = row(w);
-    tile(r2, "ビットコイン", btc, { w: w3, digits: 0 }); tile(r2, "VIX", vix, m(vixOpts, w3)); tile(r2, "Fear & Greed", fgQ, m(fgOpts, w3));
-    if (fam === "large") {
-      w.addSpacer(6);
-      sundayRow(); // 平日は前の週末の最終値（グレー表示）
-      w.addSpacer(6);
-      const r3 = row(w);
-      const pcE = pc ? { last: pc.equity } : null, pcT = pc ? { last: pc.total } : null;
-      tile(r3, "プットコール 株式", pcE, { w: w2, big: true, sub: pc ? pc.day.slice(5).replace("-", "/") + " 分（米国）" : "" });
-      tile(r3, "プットコール トータル", pcT, { w: w2, big: true, sub: "CBOE 日次" });
-    }
+    SUNDAY.forEach((s, i) => tile(r2, s.name, sun[i], m(sunOpts(i), w3)));
   }
 
   w.addSpacer();
   const f = w.addStack();
   f.addSpacer();
   const df = new DateFormatter(); df.dateFormat = "M/d HH:mm";
-  const t = f.addText(`${df.string(new Date())} 更新・先物は遅延あり`);
+  const t = f.addText(`${df.string(new Date())} 更新${weekend ? "" : "・サンデーは週末の値"}`);
   t.font = Font.systemFont(9); t.textColor = C.muted;
   return w;
 }
@@ -243,18 +201,13 @@ function render(D){
   const vxc=v=>v<15?"#2fb36b":v<20?"#7cc96b":v<30?"#f08c3a":"#e5484d";
   const RJ={"extreme fear":"極度の恐怖","fear":"恐怖","neutral":"中立","greed":"強欲","extreme greed":"極度の強欲"};
   const S=${JSON.stringify(SUNDAY.map(m => ({ name: m.name, digits: m.digits })))};
-  const sunday='<h2>サンデー（IG証券 週末CFD）'+(D.weekend?'':'・前の週末の値')+'</h2><div class="g g2">'
-    +S.map((m,i)=>card(m.name,D.sun[i],{digits:m.digits})).join("")+'</div>';
-  const fut='<h2>指数先物</h2><div class="g g3">'+card("ナスダック100",D.nq)+card("S&P500",D.es)+card("ダウ",D.ym,{digits:0})+'</div>';
-  const sent='<h2>センチメント・暗号資産</h2><div class="g g3">'
-    +card("ビットコイン",D.btc,{digits:0})
+  const sent='<h2>センチメント</h2><div class="g g2">'
     +card("VIX",D.vix,{inv:true,color:D.vix?vxc(D.vix.last):""})
     +card("Fear & Greed",D.fg?{last:D.fg.score}:null,{text:D.fg?String(D.fg.score):"",color:D.fg?fgc(D.fg.score):"",
       sub:D.fg?(RJ[D.fg.rating]||D.fg.rating)+"（前日 "+D.fg.prev+"）":"",subCls:"mu"})+'</div>';
-  const pc='<h2>プットコールレシオ（CBOE 日次）</h2><div class="g g2">'
-    +card("株式",D.pc?{last:D.pc.equity}:null,{sub:D.pc?D.pc.day.slice(5).replace("-","/")+" 分（米国）":""})
-    +card("トータル",D.pc?{last:D.pc.total}:null,{sub:"全オプション"})+'</div>';
-  document.getElementById("root").innerHTML = D.weekend ? sunday+sent+fut+pc : fut+sent+sunday+pc;
+  const sunday='<h2>サンデー（IG証券 週末CFD）'+(D.weekend?'':'・前の週末の値')+'</h2><div class="g g3">'
+    +S.map((m,i)=>card(m.name,D.sun[i],{digits:m.digits})).join("")+'</div>';
+  document.getElementById("root").innerHTML = sent+sunday;
   const t=new Date(D.at);
   document.getElementById("st").textContent=t.getHours()+":"+String(t.getMinutes()).padStart(2,"0")+":"+String(t.getSeconds()).padStart(2,"0")+" 更新・${LIVE_SEC}秒ごと";
 }
