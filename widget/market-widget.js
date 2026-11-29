@@ -387,8 +387,8 @@ function render(D){
   document.getElementById("st").textContent=t.getHours()+":"+String(t.getMinutes()).padStart(2,"0")+":"+String(t.getSeconds()).padStart(2,"0")+" 更新・${LIVE_SEC}秒ごと";
 }
 // サンデーの切り抜き：「世界の株価」のページ（幅720px）のうち、左から6px・上から360pxの位置から
-// 幅704px×高さ380pxの部分（左右の余白を除いた、見出し〜チャート）をタイル幅いっぱいに拡大縮小する
-const CROP_LEFT=6, CROP_TOP=360, CROP_H=380, VIEW_W=704;
+// 幅704px×高さ505pxの部分（左右の余白を除いた、見出し〜チャート〜時刻〜高値安値の行まで）をタイル幅いっぱいに拡大縮小する
+const CROP_LEFT=6, CROP_TOP=360, CROP_H=505, VIEW_W=704;
 function fit(){document.querySelectorAll('#sun .w').forEach(w=>{const k=w.clientWidth/VIEW_W; if(!k) return;
   w.style.height=(CROP_H*k)+'px';
   w.querySelector('iframe').style.transform='scale('+k+') translate(-'+CROP_LEFT+'px,-'+CROP_TOP+'px)';});}
