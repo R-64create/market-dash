@@ -3,10 +3,9 @@
 //           （週末は先物の段がサンデー4銘柄に入れ替わる）
 // 大サイズ：上に加えてサンデー4銘柄（ナス・ダウ・ゴールド・オイル）とプットコールレシオ
 // 小サイズ：ナスダック100先物・VIX・Fear&Greed
-// ウィジェットをタップするとダッシュボード（Streamlit）が開く
+// ウィジェットをタップすると、Scriptableの中で「ライブ表示」が開き、30秒ごとに数字が自動更新される
 
-// ▼ ダッシュボードのURL（〇〇.streamlit.app）に書き換える
-const APP_URL = "https://ここを自分のアプリのURLに.streamlit.app";
+const LIVE_SEC = 30; // ライブ表示の更新間隔（秒）
 
 const C = {
   bg: new Color("#0e1117"), card: new Color("#161b26"), ink: new Color("#eef1f6"),
@@ -134,6 +133,15 @@ function tile(parent, name, q, opts = {}) {
 
 function row(w) { const r = w.addStack(); r.spacing = 6; return r; }
 
+// すべてのデータを取る（ライブ表示用）
+async function fetchAll() {
+  const [nq, es, ym, btc, vix, fg, pc, ...sun] = await Promise.all([
+    safe(quote("NQ=F")), safe(quote("ES=F")), safe(quote("YM=F")), safe(quote("BTC-USD")),
+    safe(quote("^VIX")), safe(fearGreed()), safe(putCall()), ...SUNDAY.map(m => safe(sunday(m))),
+  ]);
+  return { nq, es, ym, btc, vix, fg, pc, sun, weekend: isWeekend(), at: Date.now() };
+}
+
 async function build() {
   const fam = config.widgetFamily || "large";
   const weekend = isWeekend();
@@ -147,7 +155,8 @@ async function build() {
   const w = new ListWidget();
   w.backgroundColor = C.bg;
   w.setPadding(10, 10, 10, 10);
-  w.url = APP_URL;
+  // タップしたらこのスクリプトをアプリ内で実行 → ライブ表示
+  w.url = "scriptable:///run/" + encodeURIComponent(Script.name());
   w.refreshAfterDate = new Date(Date.now() + 5 * 60 * 1000); // 5分後以降に更新を依頼（実際の間隔はiOSが決める）
 
   const fgQ = fg ? { last: fg.score, chg: 0, pct: 0 } : null;
@@ -199,10 +208,76 @@ async function build() {
   return w;
 }
 
-const widget = await build();
+// ───────── ライブ表示（アプリ内） ─────────
+const LIVE_HTML = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;margin:0}
+body{background:#0e1117;color:#eef1f6;font:15px -apple-system,system-ui,sans-serif;
+  padding:calc(14px + env(safe-area-inset-top)) 12px calc(20px + env(safe-area-inset-bottom))}
+h1{font-size:20px;font-weight:700;display:flex;justify-content:space-between;align-items:baseline}
+#st{font-size:12px;color:#8a93a6;font-weight:500}
+h2{font-size:13px;color:#8a93a6;font-weight:600;margin:16px 2px 6px}
+.g{display:grid;gap:8px}.g3{grid-template-columns:repeat(3,minmax(0,1fr))}.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.c{background:#161b26;border:1px solid #262d3d;border-radius:12px;padding:9px 10px;min-width:0}
+.n{font-size:11px;color:#8a93a6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.v{font-size:19px;font-weight:700;font-variant-numeric:tabular-nums;margin-top:2px;white-space:nowrap}
+.d{font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.up{color:#2fb36b}.dn{color:#e5484d}.mu{color:#8a93a6}
+.flash{animation:f .8s}@keyframes f{from{background:#24304a}to{background:#161b26}}
+</style></head><body>
+<h1>マーケット <span id="st">読み込み中…</span></h1>
+<div id="root"></div>
+<script>
+function render(D){
+  const fmt=(n,d)=>n.toLocaleString("en-US",{minimumFractionDigits:d,maximumFractionDigits:d});
+  const card=(name,q,o={})=>{
+    if(!q) return '<div class="c"><div class="n">'+name+'</div><div class="v mu">—</div><div class="d">&nbsp;</div></div>';
+    let v=o.text||fmt(q.last,o.digits??2), sub, cls;
+    if(o.sub!==undefined){sub=o.sub;cls=o.subCls||"mu";}
+    else{const up=q.chg>=0, good=o.inv?!up:up; cls=good?"up":"dn";
+      sub=(up?"▲ ":"▼ ")+(q.chg>=0?"+":"")+fmt(q.chg,o.digits??2)+"（"+(q.pct>=0?"+":"")+q.pct.toFixed(2)+"%）";}
+    return '<div class="c flash"><div class="n">'+name+'</div><div class="v" style="'+(o.color?"color:"+o.color:"")+'">'+v+'</div><div class="d '+cls+'">'+sub+'</div></div>';
+  };
+  const fgc=s=>s<25?"#e5484d":s<45?"#f08c3a":s<55?"#c9c9c9":s<75?"#7cc96b":"#2fb36b";
+  const vxc=v=>v<15?"#2fb36b":v<20?"#7cc96b":v<30?"#f08c3a":"#e5484d";
+  const RJ={"extreme fear":"極度の恐怖","fear":"恐怖","neutral":"中立","greed":"強欲","extreme greed":"極度の強欲"};
+  const S=${JSON.stringify(SUNDAY.map(m => ({ name: m.name, digits: m.digits })))};
+  const sunday='<h2>サンデー（IG証券 週末CFD）'+(D.weekend?'':'・前の週末の値')+'</h2><div class="g g2">'
+    +S.map((m,i)=>card(m.name,D.sun[i],{digits:m.digits})).join("")+'</div>';
+  const fut='<h2>指数先物</h2><div class="g g3">'+card("ナスダック100",D.nq)+card("S&P500",D.es)+card("ダウ",D.ym,{digits:0})+'</div>';
+  const sent='<h2>センチメント・暗号資産</h2><div class="g g3">'
+    +card("ビットコイン",D.btc,{digits:0})
+    +card("VIX",D.vix,{inv:true,color:D.vix?vxc(D.vix.last):""})
+    +card("Fear & Greed",D.fg?{last:D.fg.score}:null,{text:D.fg?String(D.fg.score):"",color:D.fg?fgc(D.fg.score):"",
+      sub:D.fg?(RJ[D.fg.rating]||D.fg.rating)+"（前日 "+D.fg.prev+"）":"",subCls:"mu"})+'</div>';
+  const pc='<h2>プットコールレシオ（CBOE 日次）</h2><div class="g g2">'
+    +card("株式",D.pc?{last:D.pc.equity}:null,{sub:D.pc?D.pc.day.slice(5).replace("-","/")+" 分（米国）":""})
+    +card("トータル",D.pc?{last:D.pc.total}:null,{sub:"全オプション"})+'</div>';
+  document.getElementById("root").innerHTML = D.weekend ? sunday+sent+fut+pc : fut+sent+sunday+pc;
+  const t=new Date(D.at);
+  document.getElementById("st").textContent=t.getHours()+":"+String(t.getMinutes()).padStart(2,"0")+":"+String(t.getSeconds()).padStart(2,"0")+" 更新・${LIVE_SEC}秒ごと";
+}
+</script></body></html>`;
+
+async function live() {
+  const wv = new WebView();
+  await wv.loadHTML(LIVE_HTML);
+  const update = async () => {
+    try {
+      const D = await fetchAll();
+      await wv.evaluateJavaScript(`render(${JSON.stringify(D)})`);
+    } catch (e) { /* 次の回で取り直す */ }
+  };
+  await update();
+  const timer = Timer.schedule(LIVE_SEC * 1000, true, update);
+  await wv.present(true); // 全画面。閉じるまで自動更新が続く
+  timer.invalidate();
+}
+
 if (config.runsInWidget) {
-  Script.setWidget(widget);
+  Script.setWidget(await build());
 } else {
-  await widget.presentLarge(); // アプリ内で実行したときはプレビュー表示
+  await live(); // アプリ内で実行（ウィジェットをタップ）したときはライブ表示
 }
 Script.complete();
