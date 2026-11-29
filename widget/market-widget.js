@@ -49,11 +49,27 @@ async function fearGreed() {
 }
 
 // サンデー銘柄（IG証券の週末CFD）。IGの公開価格ページから売値・買値・前日比を読む
+// ref：前日比の基準（「世界の株価」の「現物終値比」と同じく、金曜の現物の終値と比べる）
 const SUNDAY = [
-  { name: "サンデーナスダック", url: "https://www.ig.com/en/indices/markets-indices/weekend-us-tech-100-e1", digits: 0 },
-  { name: "サンデー金", url: "https://www.ig.com/en/indices/markets-indices/weekend-gold", digits: 1 },
-  { name: "サンデーオイル", url: "https://www.ig.com/en/indices/markets-indices/weekend-oil---us-crude", digits: 2, scale: 0.01 }, // IGはセント表示→ドルに
+  { name: "サンデーナスダック", url: "https://www.ig.com/en/indices/markets-indices/weekend-us-tech-100-e1", digits: 1, ref: "^NDX" },
+  { name: "サンデー金", url: "https://www.ig.com/en/indices/markets-indices/weekend-gold", digits: 1, ref: "GC=F" },
+  { name: "サンデーオイル", url: "https://www.ig.com/en/indices/markets-indices/weekend-oil---us-crude", digits: 2, scale: 0.01, ref: "CL=F" }, // IGはセント表示→ドルに
 ];
+
+// 基準になる「金曜の終値」（ナスダック100指数・NY金先物・WTI原油先物）をYahooから取る
+async function fridayClose(sym) {
+  const j = await getJSON(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=15d&interval=1d`);
+  const res = j.chart.result[0], cl = res.indicators.quote[0].close;
+  let best = null;
+  res.timestamp.forEach((t, i) => {
+    if (cl[i] == null) return;
+    const ny = new Date((t + (res.meta.gmtoffset || -18000) + 3600) * 1000); // 取引所の現地時間での日付
+    if (ny.getUTCDay() === 5) best = cl[i];      // 一番新しい金曜の終値
+  });
+  if (best == null) throw new Error("金曜の終値なし");
+  // 週末はYahooの最新値＝金曜の確定値なので、そちらを優先
+  return isWeekend() && res.meta.regularMarketPrice ? res.meta.regularMarketPrice : best;
+}
 async function sunday(m) {
   const r = new Request(fresh(m.url));
   r.headers = { "User-Agent": UA, "Accept": "text/html", "Accept-Language": "en", "Cache-Control": "no-cache", "Pragma": "no-cache" };
@@ -66,6 +82,9 @@ async function sunday(m) {
   const num = (x) => parseFloat(x.replace(/,/g, ""));
   const k = m.scale || 1;
   const last = (num(mt[1]) + num(mt[2])) / 2 * k;
+  // 前日比は金曜の現物終値と比べる（取れないときはIGの表示する変化をそのまま使う）
+  const ref = m.ref ? await safe(fridayClose(m.ref)) : null;
+  if (ref) return { last, chg: last - ref, pct: (last / ref - 1) * 100, ref };
   return { last, chg: num(mt[3]) * k, pct: num(mt[4]) };
 }
 // IGの週末取引時間（日本時間 土曜6:00〜月曜6:40）かどうか
