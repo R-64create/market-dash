@@ -103,6 +103,8 @@ async function sunday(m) {
   const num = (x) => parseFloat(x.replace(/,/g, ""));
   const k = m.scale || 1;
   const last = (num(mt[1]) + num(mt[2])) / 2 * k;
+  const hl = text.match(/High:?\s*([\d,.]+)\s*Low:?\s*([\d,.]+)/i);
+  const high = hl ? num(hl[1]) * k : null, low = hl ? num(hl[2]) * k : null;
   // 前日比は金曜の現物終値と比べる（取れないときはIGの表示する変化をそのまま使う）
   let ref = null;
   if (m.ref === "GOLD" || m.ref === "OIL") {
@@ -111,8 +113,8 @@ async function sunday(m) {
   } else if (m.ref) {
     ref = await safe(fridayClose(m.ref));
   }
-  if (ref) return { last, chg: last - ref, pct: (last / ref - 1) * 100, ref };
-  return { last, chg: num(mt[3]) * k, pct: num(mt[4]) };
+  if (ref) return { last, chg: last - ref, pct: (last / ref - 1) * 100, ref, high, low };
+  return { last, chg: num(mt[3]) * k, pct: num(mt[4]), high, low };
 }
 // IGの週末取引時間（日本時間 土曜6:00〜月曜6:40）かどうか
 function isWeekend() {
@@ -315,11 +317,18 @@ body{background:#0e1117;color:#eef1f6;font:15px -apple-system,system-ui,sans-ser
 h1{font-size:20px;font-weight:700;display:flex;justify-content:space-between;align-items:baseline}
 #st{font-size:12px;color:#8a93a6;font-weight:500}
 .g+.g{margin-top:8px}#root{margin-top:12px}
-/* サンデー：「世界の株価」のページを映し、価格とチャートの部分だけ切り抜いて縦に3枚（NAS100・金・オイル） */
-#sun{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin-top:8px}
-#sun .t{background:#161b26;border:1px solid #262d3d;border-radius:12px;padding:6px;min-width:0}
-#sun .w{position:relative;overflow:hidden;border-radius:8px;background:#fff}
-#sun iframe{position:absolute;left:0;top:0;width:720px;height:1160px;border:0;transform-origin:0 0;pointer-events:none}
+/* サンデー：VIX・F&Gと同じカードデザイン。前日比は金曜の現物終値比、バーは今日の安値〜高値 */
+#sun{display:grid;gap:8px;margin-top:8px}
+.sc .top{display:flex;justify-content:space-between;align-items:baseline}
+.sc .tag{font-size:10px;color:#8a93a6;border:1px solid #2f3747;border-radius:4px;padding:0 4px}
+.sc .row{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-top:2px}
+.sc .v{font-size:26px}
+.sc .chg{font-size:14px;font-weight:700;font-variant-numeric:tabular-nums}
+.rbar{position:relative;height:8px;border-radius:4px;background:#2a3142;margin:14px 0 4px}
+.rbar .fill{position:absolute;top:0;bottom:0;border-radius:4px}
+.rbar .ref{position:absolute;top:-5px;width:2px;height:18px;margin-left:-1px;background:#8a93a6;border-radius:1px}
+.rbar .th{position:absolute;top:-4px;width:6px;height:16px;margin-left:-3px;background:#fff;border-radius:3px;box-shadow:0 0 0 2px #161b26}
+.rl{display:flex;justify-content:space-between;font-size:10px;color:#8a93a6;font-variant-numeric:tabular-nums}
 
 .vrow{display:flex;align-items:baseline;gap:6px}.vl{font-size:14px;font-weight:700}
 .vbar{position:relative;height:8px;border-radius:4px;margin:10px 0 2px;
@@ -338,11 +347,7 @@ h1{font-size:20px;font-weight:700;display:flex;justify-content:space-between;ali
 </style></head><body>
 <h1>マーケット <span id="st">読み込み中…</span></h1>
 <div id="root"></div>
-<div id="sun">
-  <div class="t"><div class="w"><iframe src="https://nikkei225jp.com/_ssi/if/?c=737" scrolling="no"></iframe></div></div>
-  <div class="t"><div class="w"><iframe src="https://nikkei225jp.com/_ssi/if/?c=738" scrolling="no"></iframe></div></div>
-  <div class="t"><div class="w"><iframe src="https://nikkei225jp.com/_ssi/if/?c=739" scrolling="no"></iframe></div></div>
-</div>
+<div id="sun"></div>
 <script>
 function render(D){
   const fmt=(n,d)=>n.toLocaleString("en-US",{minimumFractionDigits:d,maximumFractionDigits:d});
@@ -383,23 +388,37 @@ function render(D){
     :card("VIX",null);
   const sent='<div class="g g2">'+vixCard+fgCard+'</div>';
   document.getElementById("root").innerHTML = sent;
+  // サンデー3銘柄：大きな価格＋金曜の現物終値比＋今日の値幅バー（グレーの縦線＝金曜終値）
+  const sunCard=(m,q)=>{
+    if(!q) return '<div class="c sc"><div class="n">'+m.name+'</div><div class="v mu">—</div></div>';
+    const d=2, up=q.chg>=0, col=up?"#2fb36b":"#e5484d", dim=D.weekend?"":"color:#8a93a6";
+    let bar="";
+    if(q.high!=null&&q.low!=null){
+      const lo=Math.min(q.low,q.last,q.ref??q.last), hi=Math.max(q.high,q.last,q.ref??q.last), sp=(hi-lo)||1;
+      const P=x=>((x-lo)/sp*100).toFixed(1);
+      const a=q.ref!=null?Math.min(q.ref,q.last):q.last, b=q.ref!=null?Math.max(q.ref,q.last):q.last;
+      bar='<div class="rbar"><div class="fill" style="left:'+P(a)+'%;width:'+(P(b)-P(a)).toFixed(1)+'%;background:'+col+'"></div>'
+        +(q.ref!=null?'<div class="ref" style="left:'+P(q.ref)+'%"></div>':'')
+        +'<div class="th" style="left:'+P(q.last)+'%"></div></div>'
+        +'<div class="rl"><span>安値 '+fmt(q.low,d)+'</span>'+(q.ref!=null?'<span>金曜終値 '+fmt(q.ref,d)+'</span>':'')+'<span>高値 '+fmt(q.high,d)+'</span></div>';
+    }
+    return '<div class="c sc flash"><div class="top"><span class="n">'+m.name+'</span><span class="tag">IG</span></div>'
+      +'<div class="row"><span class="v" style="'+dim+'">'+fmt(q.last,d)+'</span>'
+      +'<span class="chg" style="color:'+col+'">'+(up?"▲ +":"▼ ")+fmt(q.chg,d)+'（'+(q.pct>=0?"+":"")+q.pct.toFixed(2)+'%）</span></div>'
+      +bar+'</div>';
+  };
+  document.getElementById("sun").innerHTML=S.map((m,i)=>sunCard(m,D.sun[i])).join("");
   const t=new Date(D.at);
   document.getElementById("st").textContent=t.getHours()+":"+String(t.getMinutes()).padStart(2,"0")+":"+String(t.getSeconds()).padStart(2,"0")+" 更新・${LIVE_SEC}秒ごと";
 }
-// サンデーの切り抜き：ページ上端から360px下の、幅556px×高さ382pxの部分（価格〜チャート〜高値安値）を
-// タイル幅に合わせて拡大縮小する（Scriptableの中ではページが幅556pxで描かれるため）
-const CROP_TOP=360, CROP_H=382, VIEW_W=556;
-function fit(){document.querySelectorAll('#sun .w').forEach(w=>{const k=w.clientWidth/VIEW_W;
-  w.style.height=(CROP_H*k)+'px';w.querySelector('iframe').style.transform='scale('+k+') translateY(-'+CROP_TOP+'px)';});}
-window.addEventListener('resize',fit);fit();
 </script></body></html>`;
 
 async function live() {
   const wv = new WebView();
-  await wv.loadHTML(LIVE_HTML, "https://nikkei225jp.com/");
+  await wv.loadHTML(LIVE_HTML);
   const update = async () => {
     try {
-      const D = await fetchAll(false); // サンデーは元ページを映すので取得不要
+      const D = await fetchAll();
       await wv.evaluateJavaScript(`render(${JSON.stringify(D)})`);
     } catch (e) { /* 次の回で取り直す */ }
   };
