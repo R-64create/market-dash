@@ -15,9 +15,12 @@ const C = {
 const UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
 
 // ───────── データ取得 ─────────
+// URLの末尾に毎回ちがう数字を付けて、古い保存データ（キャッシュ）が返ってこないようにする
+const fresh = (url) => url + (url.includes("?") ? "&" : "?") + "_=" + Date.now();
+
 async function getJSON(url, headers = {}) {
-  const r = new Request(url);
-  r.headers = Object.assign({ "User-Agent": UA, "Accept": "application/json" }, headers);
+  const r = new Request(fresh(url));
+  r.headers = Object.assign({ "User-Agent": UA, "Accept": "application/json", "Cache-Control": "no-cache" }, headers);
   r.timeoutInterval = 15;
   return await r.loadJSON();
 }
@@ -73,8 +76,8 @@ const SUNDAY = [
   { name: "サンデー原油", url: "https://www.ig.com/en/indices/markets-indices/weekend-oil---us-crude", digits: 2, scale: 0.01 }, // IGはセント表示→ドルに
 ];
 async function sunday(m) {
-  const r = new Request(m.url);
-  r.headers = { "User-Agent": UA, "Accept": "text/html", "Accept-Language": "en" };
+  const r = new Request(fresh(m.url));
+  r.headers = { "User-Agent": UA, "Accept": "text/html", "Accept-Language": "en", "Cache-Control": "no-cache", "Pragma": "no-cache" };
   r.timeoutInterval = 15;
   const html = await r.loadString();
   const text = html.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ")
@@ -145,7 +148,7 @@ async function build() {
   w.backgroundColor = C.bg;
   w.setPadding(10, 10, 10, 10);
   w.url = APP_URL;
-  w.refreshAfterDate = new Date(Date.now() + 10 * 60 * 1000); // 10分後以降に更新（実際の間隔はiOSが決める）
+  w.refreshAfterDate = new Date(Date.now() + 5 * 60 * 1000); // 5分後以降に更新を依頼（実際の間隔はiOSが決める）
 
   const fgQ = fg ? { last: fg.score, chg: 0, pct: 0 } : null;
   const fgOpts = fg ? { valueText: String(fg.score), valueColor: fgColor(fg.score),
