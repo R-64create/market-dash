@@ -315,12 +315,7 @@ body{background:#0e1117;color:#eef1f6;font:15px -apple-system,system-ui,sans-ser
 h1{font-size:20px;font-weight:700;display:flex;justify-content:space-between;align-items:baseline}
 #st{font-size:12px;color:#8a93a6;font-weight:500}
 .g+.g{margin-top:8px}#root{margin-top:12px}
-/* サンデー：「世界の株価」のページを映し、価格とチャートの部分だけ切り抜く（数字は元ページと完全に同じ） */
-#sun{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px}
-#sun .t{background:#161b26;border:1px solid #262d3d;border-radius:12px;padding:6px;min-width:0}
-#sun .wide{grid-column:1/-1}
-#sun .w{position:relative;overflow:hidden;border-radius:8px;background:#fff}
-#sun iframe{position:absolute;left:0;top:0;width:720px;height:1160px;border:0;transform-origin:0 0;pointer-events:none}
+
 .vrow{display:flex;align-items:baseline;gap:6px}.vl{font-size:14px;font-weight:700}
 .vbar{position:relative;height:8px;border-radius:4px;margin:10px 0 2px;
   background:linear-gradient(90deg,#2fb36b 0 30%,#7cc96b 30% 40%,#f08c3a 40% 60%,#e5484d 60%)}
@@ -338,11 +333,6 @@ h1{font-size:20px;font-weight:700;display:flex;justify-content:space-between;ali
 </style></head><body>
 <h1>マーケット <span id="st">読み込み中…</span></h1>
 <div id="root"></div>
-<div id="sun">
-  <div class="t wide"><div class="w"><iframe src="https://nikkei225jp.com/_ssi/if/?c=737" scrolling="no"></iframe></div></div>
-  <div class="t"><div class="w"><iframe src="https://nikkei225jp.com/_ssi/if/?c=738" scrolling="no"></iframe></div></div>
-  <div class="t"><div class="w"><iframe src="https://nikkei225jp.com/_ssi/if/?c=739" scrolling="no"></iframe></div></div>
-</div>
 <script>
 function render(D){
   const fmt=(n,d)=>n.toLocaleString("en-US",{minimumFractionDigits:d,maximumFractionDigits:d});
@@ -382,23 +372,21 @@ function render(D){
       +'<div class="vt"><span style="left:0">0</span><span style="left:30%">15</span><span style="left:40%">20</span><span style="left:60%">30</span><span style="right:0">50+</span></div></div>'})()
     :card("VIX",null);
   const sent='<div class="g g2">'+vixCard+fgCard+'</div>';
-  document.getElementById("root").innerHTML = sent;
+  // 平日はサンデーが止まっているので数字をグレーに
+  const sunday='<div class="g g3">'
+    +S.map((m,i)=>card(m.name,D.sun[i],{digits:m.digits,short:true,color:D.weekend?"":"#8a93a6"})).join("")+'</div>';
+  document.getElementById("root").innerHTML = sent+sunday;
   const t=new Date(D.at);
   document.getElementById("st").textContent=t.getHours()+":"+String(t.getMinutes()).padStart(2,"0")+":"+String(t.getSeconds()).padStart(2,"0")+" 更新・${LIVE_SEC}秒ごと";
 }
-// サンデーの切り抜き：ページ上端から360px下、高さ500pxの部分をタイル幅に合わせて縮小
-const CROP_TOP=360, CROP_H=500, PAGE_W=720;
-function fit(){document.querySelectorAll('#sun .w').forEach(w=>{const k=w.clientWidth/PAGE_W;
-  w.style.height=(CROP_H*k)+'px';w.querySelector('iframe').style.transform='scale('+k+') translateY(-'+CROP_TOP+'px)';});}
-window.addEventListener('resize',fit);fit();
 </script></body></html>`;
 
 async function live() {
   const wv = new WebView();
-  await wv.loadHTML(LIVE_HTML, "https://nikkei225jp.com/");
+  await wv.loadHTML(LIVE_HTML);
   const update = async () => {
     try {
-      const D = await fetchAll(false); // サンデーは元ページを映すので取得不要
+      const D = await fetchAll();
       await wv.evaluateJavaScript(`render(${JSON.stringify(D)})`);
     } catch (e) { /* 次の回で取り直す */ }
   };
