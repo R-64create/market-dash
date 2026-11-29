@@ -481,10 +481,12 @@ CSS = """
 st.set_page_config(page_title="マーケット一覧", page_icon="📈", layout="centered")
 st.html(CSS)
 
-head_l, head_r = st.columns([3, 1], vertical_alignment="center")
-head_l.markdown("### マーケット一覧")
-if head_r.button("更新", use_container_width=True):
-    st.cache_data.clear()
+st.markdown("### マーケット一覧")
+
+# 引っぱって更新：画面の一番上で下に引っぱると、見えないこのボタンが押されて最新データを取り直す
+with st.container(key="pull_refresh_box"):
+    if st.button("更新", key="pull_refresh"):
+        st.cache_data.clear()
 
 
 
@@ -608,6 +610,56 @@ function setupTop(){
   toggle();
 }
 setupTop();
+
+// 引っぱって更新（一番上で下に引っぱって離すと更新）
+function setupPull(){
+  if (doc.getElementById('ptr')) return;
+  const ind = doc.createElement('div');
+  ind.id = 'ptr';
+  ind.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" '
+    + 'stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6"/></svg>';
+  doc.body.appendChild(ind);
+  const scroller = () => doc.querySelector('[data-testid="stMain"]') || doc.scrollingElement;
+  const TH = 80;            // これ以上引っぱって離すと更新
+  let y0 = null, x0 = 0, dy = 0, busy = false;
+  const show = (d) => {
+    const p = Math.min(d, 130);
+    ind.style.transition = 'none';
+    ind.style.opacity = Math.min(1, p / TH);
+    ind.style.transform = 'translateY(' + (p * 0.6 - 20) + 'px)';
+    ind.classList.toggle('ready', d >= TH);
+  };
+  const hide = () => {
+    ind.style.transition = 'transform .25s, opacity .25s';
+    ind.style.opacity = 0; ind.style.transform = 'translateY(-60px)';
+    ind.classList.remove('ready', 'spin');
+  };
+  doc.addEventListener('touchstart', (e) => {
+    if (busy || e.touches.length !== 1) return;
+    if ((scroller().scrollTop || 0) > 0 || (window.parent.scrollY || 0) > 0) { y0 = null; return; }
+    y0 = e.touches[0].clientY; x0 = e.touches[0].clientX; dy = 0;
+  }, {passive: true});
+  doc.addEventListener('touchmove', (e) => {
+    if (y0 === null) return;
+    const t = e.touches[0], d = t.clientY - y0, dx = Math.abs(t.clientX - x0);
+    if (d <= 0 || dx > d) { if (dx > 12) { y0 = null; hide(); } return; }  // 横スワイプは無視
+    dy = d; show(d);
+  }, {passive: true});
+  doc.addEventListener('touchend', () => {
+    if (y0 === null) return;
+    y0 = null;
+    if (dy < TH) { hide(); return; }
+    const b = doc.querySelector('.st-key-pull_refresh button');
+    if (!b) { hide(); return; }
+    busy = true;
+    ind.style.transition = 'transform .2s';
+    ind.style.opacity = 1; ind.style.transform = 'translateY(24px)';
+    ind.classList.remove('ready'); ind.classList.add('spin');
+    b.click();
+    setTimeout(() => { busy = false; hide(); }, 1800);
+  }, {passive: true});
+}
+setupPull();
 })();
 </script>
 """
@@ -629,6 +681,14 @@ SWIPE_CSS = """<style>
     padding:10px 16px;cursor:pointer;font-family:inherit}
   #swipe-nav button.on{color:#ff4b4b}
   #swipe-nav i{position:absolute;bottom:-1px;left:0;height:3px;background:#ff4b4b;border-radius:2px;transition:none}
+  .st-key-pull_refresh_box{display:none!important}
+  #ptr{position:fixed;left:50%;top:0;z-index:999991;width:40px;height:40px;margin-left:-20px;border-radius:50%;
+    background:#161b26;border:1px solid #2f3747;color:#eef1f6;display:flex;align-items:center;justify-content:center;
+    box-shadow:0 4px 14px rgba(0,0,0,.45);transform:translateY(-60px);opacity:0;pointer-events:none}
+  #ptr svg{transition:transform .15s}
+  #ptr.ready svg{transform:rotate(180deg)}
+  #ptr.spin svg{animation:ptrspin .8s linear infinite}
+  @keyframes ptrspin{to{transform:rotate(360deg)}}
   #to-top{position:fixed;left:50%;bottom:calc(18px + env(safe-area-inset-bottom));z-index:999990;
     width:48px;height:48px;margin-left:-24px;border-radius:50%;border:1px solid #2f3747;
     background:rgba(22,27,38,.92);color:#eef1f6;display:flex;align-items:center;justify-content:center;
@@ -638,7 +698,7 @@ SWIPE_CSS = """<style>
   @media (prefers-reduced-motion: reduce){#to-top{transition:none}}
   </style>"""
 st.html(SWIPE_CSS)
-APP_VERSION = "v8"
+APP_VERSION = "v9"
 # 見出し（マーケット／サンデー）を作るJSは、ページの上のほうで読み込む
 components.html(SWIPE_JS, height=0)
 
@@ -649,9 +709,5 @@ with st.container(horizontal=True, wrap=False, gap=None, key="swipe"):
         st.caption("土日に取引されるIG証券のCFD（表示は「世界の株価」）。月曜の寄り付きの目安に")
         # スマホ（1列）でも全部入る高さ。中身に合わせて自動で縮む
         components.html(sunday_grid_html(SUNDAY_PAGES), height=(len(SUNDAY_PAGES) + 1) // 2 * 400)
-        # タイルの中は触れない設定なので、別画面で開くボタンはここに並べる
-        cols = st.columns(2)
-        for i, (label, url) in enumerate(SUNDAY_PAGES):
-            cols[i % 2].link_button(f"{label} ↗", url, use_container_width=True)
 
 
