@@ -255,11 +255,37 @@ function fgTile(parent, fg, width, big) {
 function row(w) { const r = w.addStack(); r.spacing = 6; return r; }
 
 // すべてのデータを取る（ライブ表示用）
+// ───────── サンデーの値動きの記録 ─────────
+// IGは値動きの履歴を公開していないので、取得するたびに価格をiPhoneの中に保存して、自前でグラフを作る。
+// （ライブ表示を開いている間は30秒ごと、ウィジェットはiOSが更新するたびに1点ずつ増える）
+const HIST_FILE = "market-sunday-history.json";
+function weekendStart(now = Date.now()) { // 今週末（直近の土曜6:00 日本時間）の始まり
+  const j = new Date(now + 9 * 3600000), back = (j.getUTCDay() + 1) % 7;
+  let sat = Date.UTC(j.getUTCFullYear(), j.getUTCMonth(), j.getUTCDate() - back, 6, 0) - 9 * 3600000;
+  if (sat > now) sat -= 7 * 86400000;
+  return sat;
+}
+function histPath() { const fm = FileManager.local(); return [fm, fm.joinPath(fm.documentsDirectory(), HIST_FILE)]; }
+function loadHist() {
+  try { const [fm, p] = histPath(); return fm.fileExists(p) ? JSON.parse(fm.readString(p)) : {}; } catch (e) { return {}; }
+}
+function recordSunday(sun) {
+  const h = loadHist(), ws = weekendStart(), now = Date.now(), wk = isWeekend();
+  SUNDAY.forEach((m, i) => {
+    let a = (h[m.name] || []).filter(p => p[0] >= ws); // 今週末の分だけ残す（平日は前の週末の分）
+    if (wk && sun[i] && (!a.length || now - a[a.length - 1][0] >= 25000)) a.push([now, Number(sun[i].last.toFixed(4))]);
+    h[m.name] = a;
+  });
+  try { const [fm, p] = histPath(); fm.writeString(p, JSON.stringify(h)); } catch (e) { /* 保存できなくても表示は続ける */ }
+  return SUNDAY.map(m => h[m.name] || []);
+}
+
 async function fetchAll(withSunday = true) {
   const [vix, fg, ...sun] = await Promise.all([
     safe(quote("^VIX")), safe(fearGreed()), ...(withSunday ? SUNDAY.map(m => safe(sunday(m))) : []),
   ]);
-  return { vix, fg, sun, weekend: isWeekend(), at: Date.now() };
+  const hist = withSunday ? recordSunday(sun) : [];
+  return { vix, fg, sun, hist, weekend: isWeekend(), at: Date.now() };
 }
 
 async function build() {
@@ -324,6 +350,8 @@ h1{font-size:20px;font-weight:700;display:flex;justify-content:space-between;ali
 .sc .row{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-top:2px}
 .sc .v{font-size:26px}
 .sc .chg{font-size:14px;font-weight:700;font-variant-numeric:tabular-nums}
+.sch{display:block;width:100%;height:110px;margin-top:10px;border-radius:6px;background:linear-gradient(#1b2130,#161b26)}
+.nochart{margin-top:10px;padding:14px 10px;border:1px dashed #2f3747;border-radius:8px;font-size:12px;color:#8a93a6;line-height:1.5}
 .rbar{position:relative;height:8px;border-radius:4px;background:#2a3142;margin:14px 0 4px}
 .rbar .fill{position:absolute;top:0;bottom:0;border-radius:4px}
 .rbar .ref{position:absolute;top:-5px;width:2px;height:18px;margin-left:-1px;background:#8a93a6;border-radius:1px}
@@ -389,25 +417,37 @@ function render(D){
   const sent='<div class="g g2">'+vixCard+fgCard+'</div>';
   document.getElementById("root").innerHTML = sent;
   // サンデー3銘柄：大きな価格＋金曜の現物終値比＋今日の値幅バー（グレーの縦線＝金曜終値）
-  const sunCard=(m,q)=>{
+  const sunCard=(m,q,i)=>{
     if(!q) return '<div class="c sc"><div class="n">'+m.name+'</div><div class="v mu">—</div></div>';
     const d=2, up=q.chg>=0, col=up?"#2fb36b":"#e5484d", dim=D.weekend?"":"color:#8a93a6";
-    let bar="";
-    if(q.high!=null&&q.low!=null){
-      const lo=Math.min(q.low,q.last,q.ref??q.last), hi=Math.max(q.high,q.last,q.ref??q.last), sp=(hi-lo)||1;
-      const P=x=>((x-lo)/sp*100).toFixed(1);
-      const a=q.ref!=null?Math.min(q.ref,q.last):q.last, b=q.ref!=null?Math.max(q.ref,q.last):q.last;
-      bar='<div class="rbar"><div class="fill" style="left:'+P(a)+'%;width:'+(P(b)-P(a)).toFixed(1)+'%;background:'+col+'"></div>'
-        +(q.ref!=null?'<div class="ref" style="left:'+P(q.ref)+'%"></div>':'')
-        +'<div class="th" style="left:'+P(q.last)+'%"></div></div>'
-        +'<div class="rl"><span>安値 '+fmt(q.low,d)+'</span>'+(q.ref!=null?'<span>金曜終値 '+fmt(q.ref,d)+'</span>':'')+'<span>高値 '+fmt(q.high,d)+'</span></div>';
+    // 値動きグラフ（今週末に記録した価格の推移。点線＝金曜終値）
+    const pts=(D.hist&&D.hist[i])||[];
+    let chart='<div class="nochart">値動きを記録中です。ライブ表示を開いている間（30秒ごと）や、ウィジェットが更新されるたびに点が増えていきます</div>';
+    if(pts.length>=2){
+      const step=Math.max(1,Math.ceil(pts.length/300)), P=pts.filter((p,k)=>k%step===0||k===pts.length-1);
+      const t0=P[0][0], t1=P[P.length-1][0], ts=(t1-t0)||1;
+      const vals=P.map(p=>p[1]).concat(q.ref!=null?[q.ref]:[]);
+      let lo=Math.min(...vals), hi=Math.max(...vals); const pad=(hi-lo)*0.12||Math.abs(hi)*0.001||1; lo-=pad; hi+=pad;
+      const W=320,H=110,X=t=>((t-t0)/ts*W).toFixed(1),Y=v=>(H-(v-lo)/(hi-lo)*H).toFixed(1);
+      const line=P.map(p=>X(p[0])+','+Y(p[1])).join(' ');
+      const gid='g'+i;
+      chart='<svg class="sch" viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none">'
+        +'<defs><linearGradient id="'+gid+'" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="'+col+'" stop-opacity=".35"/><stop offset="1" stop-color="'+col+'" stop-opacity="0"/></linearGradient></defs>'
+        +'<polygon points="0,'+H+' '+line+' '+W+','+H+'" fill="url(#'+gid+')"/>'
+        +(q.ref!=null?'<line x1="0" x2="'+W+'" y1="'+Y(q.ref)+'" y2="'+Y(q.ref)+'" stroke="#8a93a6" stroke-dasharray="3 4" vector-effect="non-scaling-stroke"/>':'')
+        +'<polyline points="'+line+'" fill="none" stroke="'+col+'" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>'
+        +'</svg>';
+      const tt=x=>{const z=new Date(x);return (z.getMonth()+1)+'/'+z.getDate()+' '+z.getHours()+':'+String(z.getMinutes()).padStart(2,'0')};
+      chart+='<div class="rl"><span>'+tt(t0)+'</span><span>'+tt(t1)+'</span></div>';
     }
+    const bar=chart+(q.high!=null&&q.low!=null?'<div class="rl" style="margin-top:2px"><span>安値 '+fmt(q.low,d)+'</span>'
+      +(q.ref!=null?'<span>┄ 金曜終値 '+fmt(q.ref,d)+'</span>':'')+'<span>高値 '+fmt(q.high,d)+'</span></div>':'');
     return '<div class="c sc flash"><div class="top"><span class="n">'+m.name+'</span><span class="tag">IG</span></div>'
       +'<div class="row"><span class="v" style="'+dim+'">'+fmt(q.last,d)+'</span>'
       +'<span class="chg" style="color:'+col+'">'+(up?"▲ +":"▼ ")+fmt(q.chg,d)+'（'+(q.pct>=0?"+":"")+q.pct.toFixed(2)+'%）</span></div>'
       +bar+'</div>';
   };
-  document.getElementById("sun").innerHTML=S.map((m,i)=>sunCard(m,D.sun[i])).join("");
+  document.getElementById("sun").innerHTML=S.map((m,i)=>sunCard(m,D.sun[i],i)).join("");
   const t=new Date(D.at);
   document.getElementById("st").textContent=t.getHours()+":"+String(t.getMinutes()).padStart(2,"0")+":"+String(t.getSeconds()).padStart(2,"0")+" 更新・${LIVE_SEC}秒ごと";
 }
