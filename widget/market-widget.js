@@ -152,6 +152,7 @@ async function sunday(m) {
   } else if (m.ref) {
     ref = await safe(fridayClose(m.ref));
   }
+  if (ref && Math.abs(last / ref - 1) > 0.15) ref = null; // 明らかにおかしい基準値は使わない
   if (ref) return { last, chg: last - ref, pct: (last / ref - 1) * 100, ref };
   return { last, chg: num(mt[3]) * k, pct: num(mt[4]) };
 }
