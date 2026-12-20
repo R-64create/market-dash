@@ -60,14 +60,18 @@ const SUNDAY = [
 // YahooのGC=F・CL=Fは早めに次の限月へ切り替わって値がずれるので、期近の限月を自分で決めて取る。
 const MCODE = "FGHJKMNQUVXZ";
 function frontContract(kind) {
-  const now = new Date(Date.now() - 5 * 3600000); // ニューヨーク時間
+  // 週末は金曜（基準になる終値の日）の限月で判断する
+  const base = isWeekend() ? weekendStart() - 12 * 3600000 : Date.now();
+  const now = new Date(base - 5 * 3600000); // ニューヨーク時間
   let y = now.getUTCFullYear(), mo = now.getUTCMonth() + 1, d = now.getUTCDate();
   if (kind === "GOLD") {
-    // 金の主要限月（2・4・6・8・10・12月）。限月の月の下旬（26日ごろ）に最終取引
+    // 金の主要限月（2・4・6・8・10・12月）。期近が受渡しに入る前月末に次の限月へ乗り換える
     for (let i = 0; i < 14; i++) {
       const m = ((mo - 1 + i) % 12) + 1, yy = y + Math.floor((mo - 1 + i) / 12);
       if (m % 2 !== 0) continue;
-      if (i === 0 && d >= 26) continue;
+      // 限月の月に入ったら受渡し期間なので次へ。前月末（29日以降）も次へ乗り換え（「世界の株価」の切り替えに合わせる）
+      if (i === 0) continue;
+      if (i === 1 && d >= 29) continue;
       return `GC${MCODE[m - 1]}${String(yy).slice(2)}.CMX`;
     }
   }
@@ -75,6 +79,21 @@ function frontContract(kind) {
   const add = d < 19 ? 1 : 2;
   const m = ((mo - 1 + add) % 12) + 1, yy = y + Math.floor((mo - 1 + add) / 12);
   return `CL${MCODE[m - 1]}${String(yy).slice(2)}.NYM`;
+}
+
+// 手入力した基準値（「世界の株価」の「0%=〇〇」の数字）。その週末の間だけ使う
+const REF_FILE = "market-sunday-ref.json";
+function refPath() { const fm = FileManager.local(); return [fm, fm.joinPath(fm.documentsDirectory(), REF_FILE)]; }
+function loadManualRef() {
+  try {
+    const [fm, p] = refPath();
+    if (!fm.fileExists(p)) return {};
+    const o = JSON.parse(fm.readString(p));
+    return o.week === weekendStart() ? o : {};
+  } catch (e) { return {}; }
+}
+function saveManualRef(o) {
+  try { const [fm, p] = refPath(); fm.writeString(p, JSON.stringify(Object.assign({ week: weekendStart() }, o))); } catch (e) {}
 }
 
 // 基準になる「金曜の終値」（ナスダック100指数・NY金先物・WTI原油先物）をYahooから取る
@@ -105,7 +124,10 @@ async function sunday(m) {
   const last = (num(mt[1]) + num(mt[2])) / 2 * k;
   // 前日比は金曜の現物終値と比べる（取れないときはIGの表示する変化をそのまま使う）
   let ref = null;
-  if (m.ref === "GOLD" || m.ref === "OIL") {
+  const manual = loadManualRef();
+  if ((m.ref === "GOLD" || m.ref === "OIL") && manual[m.ref]) {
+    ref = manual[m.ref]; // 手入力した基準値があればそれを使う（「世界の株価」と完全一致）
+  } else if (m.ref === "GOLD" || m.ref === "OIL") {
     ref = await safe(fridayClose(frontContract(m.ref)));
     if (!ref) ref = await safe(fridayClose(m.ref === "GOLD" ? "GC=F" : "CL=F")); // 取れないときの予備
   } else if (m.ref) {
@@ -115,6 +137,13 @@ async function sunday(m) {
   return { last, chg: num(mt[3]) * k, pct: num(mt[4]) };
 }
 // IGの週末取引時間（日本時間 土曜6:00〜月曜6:40）かどうか
+// 今週末（直近の土曜6:00 日本時間）の始まり
+function weekendStart(now = Date.now()) {
+  const j = new Date(now + 9 * 3600000), back = (j.getUTCDay() + 1) % 7;
+  let sat = Date.UTC(j.getUTCFullYear(), j.getUTCMonth(), j.getUTCDate() - back, 6, 0) - 9 * 3600000;
+  if (sat > now) sat -= 7 * 86400000;
+  return sat;
+}
 function isWeekend() {
   const jst = new Date(Date.now() + 9 * 3600000);
   const d = jst.getUTCDay(), hm = jst.getUTCHours() * 60 + jst.getUTCMinutes();
@@ -291,7 +320,7 @@ async function build() {
   w.backgroundColor = C.bg;
   w.setPadding(10, 10, 10, 10);
   // タップしたらこのスクリプトをアプリ内で実行 → ライブ表示
-  w.url = "scriptable:///run/" + encodeURIComponent(Script.name());
+  w.url = "scriptable:///run/" + encodeURIComponent(Script.name()) + "?live=1";
   w.refreshAfterDate = new Date(Date.now() + 5 * 60 * 1000); // 5分後以降に更新を依頼（実際の間隔はiOSが決める）
 
   const big = fam === "large";
@@ -301,7 +330,7 @@ async function build() {
   const vixOpts = vix ? { inverse: true, valueColor: vixColor(vix.last), big } : { big };
   // 平日はサンデーが止まっているので、前の週末の値をグレーで表示
   // ナスダックは基準（ナスダック100指数の終値）が「世界の株価」と一致するので変動率も出す。金・オイルは価格だけ
-  const sunOpts = (i) => ({ digits: 2, big: true, noChg: i !== 0, valueColor: weekend ? C.ink : C.muted });
+  const sunOpts = (i) => ({ digits: 2, big: true, valueColor: weekend ? C.ink : C.muted });
 
   // ウィジェットの幅（iPhone 13 mini：小155・中/大329pt）から、タイル1枚の幅を決める
   const W = fam === "small" ? 155 : 329, inner = W - 20;
@@ -438,9 +467,43 @@ async function live() {
   timer.invalidate();
 }
 
+// 金・オイルの基準値を手入力する画面
+async function inputRefs() {
+  const cur = loadManualRef();
+  const auto = {
+    GOLD: await safe(fridayClose(frontContract("GOLD"))),
+    OIL: await safe(fridayClose(frontContract("OIL"))),
+  };
+  const a = new Alert();
+  a.title = "金・オイルの基準値（今週末）";
+  a.message = "「世界の株価」のサンデーゴールド／サンデーオイルの右下にある「0%=〇〇」の数字を入力してください。空欄にすると自動計算に戻ります。";
+  a.addTextField("サンデー金の0%の値（例 3675.10）", cur.GOLD ? String(cur.GOLD) : "");
+  a.addTextField("サンデーオイルの0%の値（例 81.05）", cur.OIL ? String(cur.OIL) : "");
+  a.addAction("保存");
+  a.addCancelAction("キャンセル");
+  if (await a.presentAlert() === -1) return;
+  const g = parseFloat(a.textFieldValue(0).replace(/,/g, "")), o = parseFloat(a.textFieldValue(1).replace(/,/g, ""));
+  saveManualRef({ GOLD: g > 0 ? g : null, OIL: o > 0 ? o : null });
+  const d = new Alert();
+  d.title = "保存しました";
+  d.message = `金 ${g > 0 ? g : "自動（" + (auto.GOLD ? auto.GOLD.toFixed(2) : "—") + "）"}／オイル ${o > 0 ? o : "自動（" + (auto.OIL ? auto.OIL.toFixed(2) : "—") + "）"}\n次の週末（土曜6時）になると自動計算に戻ります。`;
+  d.addAction("OK");
+  await d.presentAlert();
+}
+
 if (config.runsInWidget) {
   Script.setWidget(await build());
+} else if ((args.queryParameters || {}).live) {
+  await live(); // ウィジェットをタップしたときはライブ表示
 } else {
-  await live(); // アプリ内で実行（ウィジェットをタップ）したときはライブ表示
+  // Scriptableアプリから直接実行したときはメニューを出す
+  const menu = new Alert();
+  menu.title = "マーケット";
+  menu.addAction("ライブ表示を開く");
+  menu.addAction("金・オイルの基準値を入力");
+  menu.addCancelAction("閉じる");
+  const i = await menu.presentSheet();
+  if (i === 0) await live();
+  else if (i === 1) await inputRefs();
 }
 Script.complete();
