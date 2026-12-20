@@ -81,6 +81,20 @@ function frontContract(kind) {
   return `CL${MCODE[m - 1]}${String(yy).slice(2)}.NYM`;
 }
 
+// 「世界の株価」の説明：「先物比」は、対応する商品先物の「直近価格」との差。サンデーゴールドはNY金先物と比べる。
+// → 基準は、金曜の取引終了時点の先物の最後の値（清算値ではない）。YahooのGC=F・CL=Fの最新値（週末は金曜の最後の値）を使う。
+async function autoRef(kind) {
+  const sym = kind === "GOLD" ? "GC=F" : "CL=F";
+  const j = await getJSON(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=5d&interval=5m&includePrePost=true`);
+  const res = j.chart.result[0];
+  if (isWeekend() && res.meta.regularMarketPrice) return res.meta.regularMarketPrice;
+  // 平日（サンデーが止まっている間）は、直前の週末に入る前＝金曜の最後の5分足の終値
+  const cl = res.indicators.quote[0].close, ws = weekendStart() / 1000;
+  let best = null;
+  res.timestamp.forEach((t, i) => { if (t < ws && cl[i] != null) best = cl[i]; });
+  return best ?? res.meta.regularMarketPrice;
+}
+
 // 手入力した基準値（「世界の株価」の「0%=〇〇」の数字）。その週末の間だけ使う
 const REF_FILE = "market-sunday-ref.json";
 function refPath() { const fm = FileManager.local(); return [fm, fm.joinPath(fm.documentsDirectory(), REF_FILE)]; }
@@ -128,8 +142,7 @@ async function sunday(m) {
   if ((m.ref === "GOLD" || m.ref === "OIL") && manual[m.ref]) {
     ref = manual[m.ref]; // 手入力した基準値があればそれを使う（「世界の株価」と完全一致）
   } else if (m.ref === "GOLD" || m.ref === "OIL") {
-    ref = await safe(fridayClose(frontContract(m.ref)));
-    if (!ref) ref = await safe(fridayClose(m.ref === "GOLD" ? "GC=F" : "CL=F")); // 取れないときの予備
+    ref = await safe(autoRef(m.ref));
   } else if (m.ref) {
     ref = await safe(fridayClose(m.ref));
   }
@@ -470,10 +483,7 @@ async function live() {
 // 金・オイルの基準値を手入力する画面
 async function inputRefs() {
   const cur = loadManualRef();
-  const auto = {
-    GOLD: await safe(fridayClose(frontContract("GOLD"))),
-    OIL: await safe(fridayClose(frontContract("OIL"))),
-  };
+  const auto = { GOLD: await safe(autoRef("GOLD")), OIL: await safe(autoRef("OIL")) };
   const a = new Alert();
   a.title = "金・オイルの基準値（今週末）";
   a.message = "「世界の株価」のサンデーゴールド／サンデーオイルの右下にある「0%=〇〇」の数字を入力してください。空欄にすると自動計算に戻ります。";
@@ -501,9 +511,18 @@ if (config.runsInWidget) {
   menu.title = "マーケット";
   menu.addAction("ライブ表示を開く");
   menu.addAction("金・オイルの基準値を入力");
+  menu.addAction("自動計算の基準値を確認");
   menu.addCancelAction("閉じる");
   const i = await menu.presentSheet();
   if (i === 0) await live();
   else if (i === 1) await inputRefs();
+  else if (i === 2) {
+    const g = await safe(autoRef("GOLD")), o = await safe(autoRef("OIL"));
+    const a = new Alert();
+    a.title = "自動計算の基準値";
+    a.message = `金（NY金先物 GC=F）：${g ? g.toFixed(2) : "取得できず"}\nオイル（WTI原油先物 CL=F）：${o ? o.toFixed(2) : "取得できず"}\n\n「世界の株価」の「0%=〇〇」と同じなら、手入力は不要です。`;
+    a.addAction("OK");
+    await a.presentAlert();
+  }
 }
 Script.complete();
