@@ -21,7 +21,7 @@ const LIST = [
   { name: "S&P500先物", code: "ES", src: "yahoo", sym: "ES=F", digits: 2 },
   { name: "ビットコイン", code: "BTC", src: "coinbase", sym: "BTC-USD", digits: 0 },
   { name: "WTI原油先物", code: "CL", src: "yahoo", sym: "CL=F", digits: 2 },
-  { name: "金/米ドル", code: "XAUUSD", src: "ig", url: "https://www.ig.com/en/commodities/markets-commodities/gold", digits: 2 },
+  { name: "金/米ドル", code: "XAUUSD", src: "gold", digits: 2 },
 ];
 
 // ───────── データ取得 ─────────
@@ -34,25 +34,54 @@ async function getJSON(url, headers = {}) {
 }
 async function safe(p) { try { return await p; } catch (e) { return null; } }
 
-// Yahoo：前日比は「前の通常取引日の終値」と比べる（短縮取引日は出来高が少ないので飛ばす）
-async function yahoo(sym) {
-  const j = await getJSON(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=1mo&interval=1d`);
-  const res = j.chart.result[0], q = res.indicators.quote[0];
-  const rows = res.timestamp.map((t, i) => ({ c: q.close[i], v: (q.volume || [])[i] || 0 })).filter(r => r.c != null);
-  const last = res.meta.regularMarketPrice ?? rows[rows.length - 1].c;
-  let past = rows.slice(0, -1);
-  const vols = past.map(r => r.v).filter(v => v > 0).sort((a, b) => a - b);
-  const med = vols.length ? vols[Math.floor(vols.length / 2)] : 0;
-  if (med > 0) past = past.filter(r => r.v >= med * 0.4);
-  const prev = past.length ? past[past.length - 1].c : last;
-  return { last, chg: last - prev, pct: (last / prev - 1) * 100, time: res.meta.regularMarketTime * 1000 };
+// 週末（日本時間 土曜6:00〜月曜7:00）かどうか。週末は先物が止まっている
+function isWeekend() {
+  const j = new Date(Date.now() + 9 * 3600000), d = j.getUTCDay(), hm = j.getUTCHours() * 60 + j.getUTCMinutes();
+  return (d === 6 && hm >= 360) || d === 0 || (d === 1 && hm < 420);
 }
 
-// Coinbase：24時間前と比べた変化
+// Yahoo（先物）：moomooと同じく「前日の清算値」と比べる。
+// Yahooの日足の終値＝清算値。取引中は最後の足が今日の途中経過、週末は最後の足が金曜の清算値。
+async function yahoo(sym) {
+  const j = await getJSON(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=10d&interval=1d`);
+  const res = j.chart.result[0], q = res.indicators.quote[0];
+  const closes = res.timestamp.map((t, i) => q.close[i]).filter(v => v != null);
+  if (closes.length < 2) throw new Error("データ不足");
+  const prev = closes[closes.length - 2];
+  // 週末は金曜の清算値（moomooの表示と同じ）、平日は最新の値
+  const last = isWeekend() ? closes[closes.length - 1] : (res.meta.regularMarketPrice ?? closes[closes.length - 1]);
+  return { last, chg: last - prev, pct: (last / prev - 1) * 100 };
+}
+
+// 金/米ドル（スポット）：前日比の基準はStooqの日足（金の現物）。価格は平日はIGのほぼリアルタイム、週末は金曜の終値
+async function gold() {
+  const r = new Request(fresh("https://stooq.com/q/d/l/?s=xauusd&i=d"));
+  r.headers = { "User-Agent": UA };
+  r.timeoutInterval = 15;
+  const csv = await r.loadString();
+  const rows = csv.trim().split("\n").slice(1).map(l => l.split(",")).filter(x => x.length >= 5 && !isNaN(parseFloat(x[4])));
+  if (rows.length < 2) throw new Error("金のデータ不足");
+  const lastRow = rows[rows.length - 1], todayUTC = new Date().toISOString().slice(0, 10);
+  if (isWeekend()) {
+    const last = parseFloat(lastRow[4]), prev = parseFloat(rows[rows.length - 2][4]);
+    return { last, chg: last - prev, pct: (last / prev - 1) * 100 };
+  }
+  const prev = parseFloat((lastRow[0] === todayUTC ? rows[rows.length - 2] : lastRow)[4]);
+  const live = await safe(ig("https://www.ig.com/en/commodities/markets-commodities/gold"));
+  const last = live ? live.last : parseFloat(lastRow[4]);
+  return { last, chg: last - prev, pct: (last / prev - 1) * 100 };
+}
+
+// Coinbase：日本時間9時（世界標準時の0時）の値と比べる（moomooの暗号資産の前日比に近い基準）
 async function coinbase(sym) {
-  const j = await getJSON(`https://api.exchange.coinbase.com/products/${sym}/stats`);
-  const last = parseFloat(j.last), open = parseFloat(j.open);
-  return { last, chg: last - open, pct: (last / open - 1) * 100, time: Date.now() };
+  const t = await getJSON(`https://api.exchange.coinbase.com/products/${sym}/ticker`);
+  const last = parseFloat(t.price);
+  const now = new Date(), start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const c = await safe(getJSON(`https://api.exchange.coinbase.com/products/${sym}/candles?granularity=3600&start=${start.toISOString()}&end=${new Date(start.getTime() + 3600000).toISOString()}`));
+  // candles は [時刻, 安値, 高値, 始値, 終値, 出来高]
+  let base = c && c.length ? parseFloat(c[c.length - 1][3]) : null;
+  if (!base) { const st = await getJSON(`https://api.exchange.coinbase.com/products/${sym}/stats`); base = parseFloat(st.open); }
+  return { last, chg: last - base, pct: (last / base - 1) * 100 };
 }
 
 // IG：公開ページの売値・買値の真ん中と、ページに出ている前日比
@@ -71,7 +100,7 @@ async function ig(url) {
 
 async function fetchAll() {
   const items = await Promise.all(LIST.map(it => safe(
-    it.src === "yahoo" ? yahoo(it.sym) : it.src === "coinbase" ? coinbase(it.sym) : ig(it.url)
+    it.src === "yahoo" ? yahoo(it.sym) : it.src === "coinbase" ? coinbase(it.sym) : gold()
   )));
   return { items, at: Date.now() };
 }
@@ -133,7 +162,7 @@ async function build() {
 
   w.addSpacer();
   const f = w.addStack(); f.addSpacer();
-  const note = f.addText("先物はYahoo（10〜15分遅延）・金はIG・BTCはCoinbase");
+  const note = f.addText("先物はYahoo（遅延・前日清算値比）・金はIG/Stooq・BTCはCoinbase（9時比）");
   note.font = Font.systemFont(8); note.textColor = C.muted;
   return w;
 }
@@ -156,7 +185,7 @@ h1{font-size:20px;display:flex;justify-content:space-between;align-items:baselin
 </style></head><body>
 <h1>マイリスト <span id="st">読み込み中…</span></h1>
 <div id="root"></div>
-<div class="note">ナスダック100先物・S&amp;P500先物・WTI原油先物はYahoo（10〜15分ほど遅延）、金/米ドルはIGの公開価格、ビットコインはCoinbase（24時間前比）。</div>
+<div class="note">先物はYahoo（10〜15分ほど遅延、前日の清算値との比較）。金/米ドルは平日はIGの価格、前日比はStooqの日足。ビットコインはCoinbase（日本時間9時の値との比較）。</div>
 <script>
 const L=${JSON.stringify(LIST.map(it => ({ name: it.name, code: it.code, digits: it.digits })))};
 const UPC="${UP_GREEN ? "#2fb36b" : "#e5484d"}", DNC="${UP_GREEN ? "#e5484d" : "#2fb36b"}";
