@@ -85,18 +85,12 @@ function frontContract(kind) {
 // 「世界の株価」の説明：「先物比」は、対応する商品先物の「直近価格」との差。サンデーゴールドはNY金先物と比べる。
 // → 基準は、金曜の取引終了時点の先物の最後の値（清算値ではない）。YahooのGC=F・CL=Fの最新値（週末は金曜の最後の値）を使う。
 async function autoRef(kind) {
-  // 取引の中心の限月（金＝2月限など、原油＝moomooの「CLmain」と同じ）の、金曜の取引終了直前の値
+  // 基準は「清算値」（取引所が毎日決める公式の終値）。moomooも週末は清算値を表示していて、「世界の株価」の0%と一致する。
+  // Yahooの日足の終値（金曜分）が清算値なので、取引の中心の限月の金曜の日足終値を使う
   const syms = [frontContract(kind), kind === "GOLD" ? "GC=F" : "CL=F"];
   for (const sym of syms) {
-    try {
-      const j = await getJSON(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=5d&interval=5m&includePrePost=true`);
-      const res = j.chart.result[0], cl = res.indicators.quote[0].close, ts = res.timestamp || [];
-      const end = (weekendStart() + 3600000) / 1000; // 土曜7:00（日本時間）＝先物の週末クローズ
-      let best = null;
-      ts.forEach((t, i) => { if (t < end && cl[i] != null) best = cl[i]; });
-      if (best != null) return best;
-      if (res.meta.regularMarketPrice) return res.meta.regularMarketPrice;
-    } catch (e) { /* 次の候補へ */ }
+    const v = await safe(fridayClose(sym, false));
+    if (v) return v;
   }
   throw new Error("基準値を取得できない");
 }
@@ -117,7 +111,7 @@ function saveManualRef(o) {
 }
 
 // 基準になる「金曜の終値」（ナスダック100指数・NY金先物・WTI原油先物）をYahooから取る
-async function fridayClose(sym) {
+async function fridayClose(sym, preferLast = true) {
   const j = await getJSON(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=15d&interval=1d`);
   const res = j.chart.result[0], cl = res.indicators.quote[0].close;
   let best = null;
@@ -127,8 +121,8 @@ async function fridayClose(sym) {
     if (ny.getUTCDay() === 5) best = cl[i];      // 一番新しい金曜の終値
   });
   if (best == null) throw new Error("金曜の終値なし");
-  // 週末はYahooの最新値＝金曜の確定値なので、そちらを優先
-  return isWeekend() && res.meta.regularMarketPrice ? res.meta.regularMarketPrice : best;
+  // 指数（ナスダック100）は週末のYahooの最新値＝金曜の確定値。先物は日足の終値（清算値）を使う
+  return preferLast && isWeekend() && res.meta.regularMarketPrice ? res.meta.regularMarketPrice : best;
 }
 async function sunday(m) {
   const r = new Request(fresh(m.url));
